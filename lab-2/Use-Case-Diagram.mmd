@@ -1,0 +1,31 @@
+flowchart LR
+  OrgUser["Actor: Organization user"]
+  Analyst["Actor: Incident analyst"]
+  ModelReviewer["Actor: Model reviewer"]
+
+  Analyst -.->|generalization| OrgUser
+  ModelReviewer -.->|generalization| OrgUser
+
+  subgraph platform["Affray Notifier Platform - system boundary"]
+    direction TB
+    Analyze(["UC-02: Analyze incidents by source and period"])
+    Validate(["Validate UTC period"])
+    Authorize(["Authorize organization access"])
+    InvalidPeriod(["Reject invalid period"])
+    DenyAccess(["Deny cross-organization request"])
+    EmptyResult(["Return empty result"])
+    Latest(["UC-02a: View latest incidents"])
+    Metrics(["UC-03: Record evaluation metrics"])
+    FineTune(["UC-03: Fine-tune from reviewed evaluations"])
+  end
+
+  Analyst --> Analyze
+  Analyst --> Latest
+  ModelReviewer --> Metrics
+  ModelReviewer --> FineTune
+
+  Analyze -.->|include| Validate
+  Analyze -.->|include| Authorize
+  InvalidPeriod -.->|extend| Analyze
+  DenyAccess -.->|extend| Analyze
+  EmptyResult -.->|extend| Analyze
