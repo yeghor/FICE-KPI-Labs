@@ -22,8 +22,8 @@ A state machine would emphasize job states rather than the cross-role process.
 | 5a | Fine-tuning Service / API / Interface | If there are no labeled records, returns `409 Conflict`; the Interface shows “no eligible instances.” No job or runner is created. |
 | 5b | Fine-tuning Service / Database | If at least one labeled record exists, creates a queued job and dataset and receives `jobId`. |
 | 6 | Fine-tuning Service / Job Orchestrator | Requests `launchRunner(jobId)` and waits for acceptance. |
-| 7 | Fine-tuning Service / Job Orchestrator | After launch acceptance, the activity forks the client response and asynchronous runner-start paths. |
-| 8 | API Gateway / Interface / Client; Job Orchestrator / Training Runner | One path returns `202 Accepted (jobId)` to the Client; the other sends `start(jobId)` and the Runner loads the labeled instances. |
+| 7 | API Gateway / Interface / Client | After launch acceptance, returns `202 Accepted (jobId)` to the Client and shows that fine-tuning started. |
+| 8 | Job Orchestrator / Training Runner | After the Client response, the Orchestrator asynchronously sends `start(jobId)`; the Runner loads the labeled instances. |
 | 9 | Training Runner / Database | Training epochs and progress reporting run in parallel. Each progress update is a one-way database update in the source Sequence diagram. |
 | 10 | Training Runner / Model Registry / Database | After both parallel branches finish, saves the fine-tuned model, receives its version, marks the job completed, and receives `ok`. |
 
@@ -31,10 +31,10 @@ A state machine would emphasize job states rather than the cross-role process.
 
 The branch condition is explicit: a record is labeled only for `TP`, `FN`, `TN`,
 or `FP`; `NULL` is skipped. The second decision rejects the request when the
-resulting labeled set is empty. In the successful path, the current activity
-forks after launch acceptance; the client-response and runner-start paths are
-independent. Training and progress reporting also fork after the training data
-is loaded and join before saving the model.
+resulting labeled set is empty. In the successful path, the Client receives
+`202` before the Orchestrator starts the Runner, matching the ordering in the
+Lab 3 Sequence diagram. Training and progress reporting fork after the training
+data is loaded and join before saving the model.
 
 ## Audit
 
@@ -69,7 +69,7 @@ is loaded and join before saving the model.
 ### UC / Sequence comparison and top three discrepancies
 
 - The initial activity omitted the `findReviewed(orgId)` request and reviewed-record response present in Sequence.
-- The activity forks the client response and runner start, while Sequence returns `202` to the Client before its asynchronous `start(jobId)`.
+- The initial activity forked the client response and runner start, while Sequence returns `202` to the Client before its asynchronous `start(jobId)`.
 - UC describes the label mapping and high-level train/save outcome, while Sequence adds progress updates, model-version return, and persisted `completed` status. Neither source defines timeout/retry/failure behavior for absent responses or failed asynchronous start.
 
 The activity includes the selection messages and success/rejection outcomes

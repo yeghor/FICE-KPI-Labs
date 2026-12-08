@@ -52,7 +52,6 @@ flowchart TB
         direction TB
         Launch["Request runner launch (jobId)"]
         LaunchAccepted["Return accepted"]
-        AsyncFork(("Fork: respond and run asynchronously"))
         SendStart["Send asynchronous start(jobId)"]
     end
 
@@ -93,9 +92,8 @@ flowchart TB
     Loop -- "No" --> Eligible
 
     Eligible -- "No" --> NoLabels --> Return409 --> ConflictResponse --> NoEligible --> RequestEnd
-    Eligible -- "Yes" --> CreateJob --> Persist --> Stored --> Launch --> LaunchAccepted --> AsyncFork
-    AsyncFork --> Return202 --> AcceptedResponse --> Started --> RequestEnd
-    AsyncFork --> SendStart --> AcceptStart --> Load --> Fetch --> Loaded --> Fork
+    Eligible -- "Yes" --> CreateJob --> Persist --> Stored --> Launch --> LaunchAccepted --> Return202
+    Return202 --> AcceptedResponse --> Started --> SendStart --> AcceptStart --> Load --> Fetch --> Loaded --> Fork
 
     Fork --> Epochs
     Epochs -- "Yes" --> Train --> Epochs
