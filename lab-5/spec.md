@@ -37,8 +37,8 @@ API Gateway's provided interface `IRestApi`.
 ## 3. Modules
 
 Stereotypes: `«UI»`, `«API»`, `«service»`, `«worker»`, `«repository»`.
-`«proposed»` marks a component that persists data not present in the
-baseline ER model.
+Data that the components need beyond the baseline ER model is defined in
+§3.7.
 
 ### 3.1 UI
 
@@ -62,8 +62,8 @@ baseline ER model.
 | C06 | Stream Health Monitor | Probes active, non-degraded streams; marks dead streams degraded and suspends their processing. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
 | C07 | Incident Service | Latest incidents, analysis by stream and period with server-side period validation, paging and daily aggregates, incident resolution. | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo` |
 | C08 | Notification Service | On `incident.detected`, creates recipient and alert records and dispatches by effective latency priority. | — | `IEventBus`, `IIncidentRepo`, `IUserRepo`, `INotifyDelivery` |
-| C09 | Metrics Service `«proposed»` | Validates and stores evaluation-metrics records; publishes `metrics.recorded`. | `IMetricsRecording` | `IAccessPolicy`, `IIncidentRepo`, `IMlRepo`, `IEventBus` |
-| C10 | Fine-tuning Service `«proposed»` | Maps reviewed records to labels, rejects an empty labeled set with 409, creates a queued job, and launches it as a Kubernetes job. | `IFineTuning` | `IAccessPolicy`, `IMlRepo`, `IK8sJobs` |
+| C09 | Metrics Service | Validates and stores evaluation-metrics records; publishes `metrics.recorded`. | `IMetricsRecording` | `IAccessPolicy`, `IIncidentRepo`, `IMlRepo`, `IEventBus` |
+| C10 | Fine-tuning Service | Maps reviewed records to labels, rejects an empty labeled set with 409, creates a queued job, and launches it as a Kubernetes job. | `IFineTuning` | `IAccessPolicy`, `IMlRepo`, `IK8sJobs` |
 
 ### 3.4 Detection and ML runtime
 
@@ -72,8 +72,8 @@ baseline ER model.
 | C11 | Frame Ingestor | Pulls frames from active video sources into per-stream queues. | — | `IVideoSource`, `IFrameQueue` |
 | C12 | Data-stream Runner | Runs the temporal fight detector on frame sequences, writes unresolved incidents, publishes `incident.detected`, sends heartbeats, suspends/resumes streams, exits safely. | `IRunnerControl` | `IFrameQueue`, `IModelArtifacts`, `IIncidentRepo`, `IEventBus`, `IHeartbeat` |
 | C13 | Queue Watchdog | Tracks heartbeats, answers liveness probes, requests a safe exit on stall. | `IHeartbeat`, `IHealthProbe` | `IRunnerControl` |
-| C14 | Training Runner `«proposed»` | Loads labeled instances, trains with parallel progress reporting, saves the model, marks the job completed. | `ITrainingRun` | `IMlRepo`, `IModelArtifacts` |
-| C15 | Model Registry `«proposed»` | Stores versioned models and serves the current one. | `IModelArtifacts` | — |
+| C14 | Training Runner | Loads labeled instances, trains with parallel progress reporting, saves the model, marks the job completed. | `ITrainingRun` | `IMlRepo`, `IModelArtifacts` |
+| C15 | Model Registry | Stores versioned models and serves the current one. | `IModelArtifacts` | — |
 
 ### 3.5 Messaging
 
@@ -88,13 +88,35 @@ Each repository owns a disjoint set of tables; only repositories use `ISql`.
 
 | ID | Repository | Provides | Owns tables | Requires |
 |---|---|---|---|---|
-| R1 | UserRepository | `IUserRepo` | `ORGANIZATIONS`, `USERS`, `ROLES` | `ISql` |
-| R2 | StreamRepository | `IStreamRepo` | `VIDEO_STREAMS`, `LOCATIONS`; proposed `degraded` flag | `ISql` |
+| R1 | UserRepository | `IUserRepo` | `ORGANIZATIONS`, `USERS`, `ROLES`, `AUDIT_EVENTS` | `ISql` |
+| R2 | StreamRepository | `IStreamRepo` | `VIDEO_STREAMS` incl. `degraded`, `LOCATIONS` | `ISql` |
 | R3 | IncidentRepository | `IIncidentRepo` | `INCIDENTS`, `INCIDENT_RECIPIENTS`, `INCIDENT_ALERTS` | `ISql` |
-| R4 | ModelDataRepository `«proposed»` | `IMlRepo` | proposed `EVALUATION_METRICS_RECORDS`, `TRAINING_JOBS` | `ISql` |
+| R4 | ModelDataRepository | `IMlRepo` | `EVALUATION_METRICS_RECORDS`, `TRAINING_JOBS`, `TRAINING_JOB_RECORDS` | `ISql` |
 | DB | Relational Database | `ISql` | all tables | — |
 
-All eight baseline entities belong to exactly one repository, R1–R3.
+All eight baseline entities belong to exactly one repository, R1–R3; the
+extension tables of §3.7 belong to R1, R2, and R4.
+
+### 3.7 Data extensions
+
+The baseline ER model does not cover stream degradation, evaluation and
+fine-tuning, identity mapping, or access auditing, although the interactions
+and the fine-tuning process rely on them. The architecture defines them here
+so that no component depends on undefined data.
+
+| Table / attribute | Owner | Columns | Used by |
+|---|---|---|---|
+| `VIDEO_STREAMS.degraded` | R2 | `boolean`, `false` on creation | Stream Service, Health Monitor |
+| `USERS.external_subject` | R1 | `string`, unique; the IdP `sub` claim | Auth Service |
+| `EVALUATION_METRICS_RECORDS` | R4 | `id` PK; `incident_id` FK → `INCIDENTS`; `submitted_by_user_id` FK → `USERS`; `metric` ∈ {`FP`, `TP`, `TN`, `FN`} or `NULL`; `status` ∈ {`submitted`, `reviewed`}, initial `submitted`; `created_at`; `reviewed_at` nullable | Metrics Service, Fine-tuning Service |
+| `TRAINING_JOBS` | R4 | `id` PK; `organization_id` FK → `ORGANIZATIONS`; `requested_by_user_id` FK → `USERS`; `status` ∈ {`queued`, `running`, `completed`, `failed`}; `progress`; `model_version` nullable; `created_at`; `completed_at` nullable | Fine-tuning Service, Training Runner |
+| `TRAINING_JOB_RECORDS` | R4 | PK and FKs `training_job_id` → `TRAINING_JOBS`, `evaluation_record_id` → `EVALUATION_METRICS_RECORDS`; `label` ∈ {`fight`, `no_fight`} | Fine-tuning Service, Training Runner |
+| `AUDIT_EVENTS` | R1 | `id` PK; `user_id` FK → `USERS`, nullable for an invalid token; `resource_type`; `resource_id`; `action`; `outcome`; `occurred_at` | Auth Service |
+
+Model files are not stored in the database: the Model Registry keeps them, and
+`TRAINING_JOBS.model_version` refers to the version it returns. An
+evaluation record's organization is derived through its incident and stream,
+so it is not duplicated.
 
 ## 4. Interfaces
 
@@ -116,10 +138,10 @@ All eight baseline entities belong to exactly one repository, R1–R3.
 | `IModelArtifacts` | Model Registry | Data-stream Runner, Training Runner | `save(model) → version`, `loadCurrent() → model` |
 | `IFrameQueue` | Message Queue | Frame Ingestor, Data-stream Runner | `publish`, `consume`, `ack`, `requeue` |
 | `IEventBus` | Event Bus | Runner, Health Monitor, Metrics Service publish; Notification Service subscribes | `incident.detected`, `stream.degraded`, `metrics.recorded` |
-| `IUserRepo` | R1 | Auth Service, Notification Service | `findUser`, `findRole`, `findOrgUsers(orgId, permission)` |
+| `IUserRepo` | R1 | Auth Service, Notification Service | `findBySubject(sub)`, `findUser`, `findRole`, `findOrgUsers(orgId, permission)`, `appendAuditEvent(event)` |
 | `IStreamRepo` | R2 | Stream Service, Health Monitor, Incident Service | `insert`, `update`, `findActiveNotDegraded`, `setDegraded`, `findOwnerOrg`, `findMetadata` |
 | `IIncidentRepo` | R3 | Runner, Incident, Notification, Metrics services | `create`, `findByStreamAndRange`, `count`, `dailyAggregates`, `findLatest`, `findOwnerOrg`, `resolve`, `addRecipients`, `createAlert` |
-| `IMlRepo` | R4 | Metrics Service, Fine-tuning Service, Training Runner | `createRecords`, `findReviewed(orgId)`, `createJob → jobId`, `loadInstances(jobId)`, `updateProgress`, `setStatus` |
+| `IMlRepo` | R4 | Metrics Service, Fine-tuning Service, Training Runner | `createRecords(records)` with status `submitted`, `findReviewed(orgId)`, `createJob(orgId, userId, labeledRecords) → jobId` with status `queued`, `loadInstances(jobId)`, `updateProgress`, `complete(jobId, modelVersion)` |
 | `ISql` | Relational Database | R1–R4 | SQL over a connection pool |
 
 ### 4.2 External
@@ -170,8 +192,5 @@ UI is only a convenience.
 
 ## 7. Open questions
 
-1. Mapping of the IdP subject to `USERS.id`: `USERS` has no external identity
-   attribute.
-2. Notification recipient selection and the latency-priority scale.
-3. A role permission for metrics and fine-tuning; current roles have none.
-4. Persistence of denied-access audit events.
+1. Notification recipient selection and the latency-priority scale.
+2. A role permission for metrics and fine-tuning; current roles have none.

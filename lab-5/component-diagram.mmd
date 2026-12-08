@@ -3,7 +3,6 @@ title: Affray Notifier Platform - Component Diagram
 ---
 %% Notation: component --- interface   = provided interface, lollipop
 %%           component -.-> interface  = required interface, use dependency
-%% «proposed» = persists data that is not in the baseline ER model
 %% «external» = outside the system boundary
 flowchart TB
   Analyst["Actor: Incident analyst"]
@@ -29,8 +28,8 @@ flowchart TB
       Monitor["«service» Stream Health Monitor"]
       IncidentSvc["«service» Incident Service"]
       Notify["«service» Notification Service"]
-      MetricsSvc["«proposed» Metrics Service"]
-      FineTune["«proposed» Fine-tuning Service"]
+      MetricsSvc["«service» Metrics Service"]
+      FineTune["«service» Fine-tuning Service"]
       IAuthN(("IAuthN"))
       IAccessPolicy(("IAccessPolicy"))
       IStreamMgmt(("IStreamMgmt"))
@@ -43,8 +42,8 @@ flowchart TB
       Ingestor["«worker» Frame Ingestor"]
       Runner["«worker» Data-stream Runner"]
       Watchdog["«worker» Queue Watchdog"]
-      Trainer["«proposed» Training Runner"]
-      Registry["«proposed» Model Registry"]
+      Trainer["«worker» Training Runner"]
+      Registry["«service» Model Registry"]
       IRunnerControl(("IRunnerControl"))
       IHeartbeat(("IHeartbeat"))
       IHealthProbe(("IHealthProbe"))
@@ -63,7 +62,7 @@ flowchart TB
       UserRepo["«repository» UserRepository"]
       StreamRepo["«repository» StreamRepository"]
       IncidentRepo["«repository» IncidentRepository"]
-      MlRepo["«proposed» ModelDataRepository"]
+      MlRepo["«repository» ModelDataRepository"]
       IUserRepo(("IUserRepo"))
       IStreamRepo(("IStreamRepo"))
       IIncidentRepo(("IIncidentRepo"))
@@ -180,6 +179,4 @@ flowchart TB
   MlRepo -.-> ISql
 
   classDef ext fill:#eeeeee,stroke:#777777,color:#222222
-  classDef proposed fill:#fff4d6,stroke:#b38600,color:#222222
   class IdP,Cameras,NotifGw,K8s ext
-  class MetricsSvc,FineTune,Trainer,Registry,MlRepo proposed
