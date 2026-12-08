@@ -60,7 +60,7 @@ baseline ER model.
 | C04 | Auth Service | Validates OIDC tokens, resolves the principal, and enforces the organization access policy; logs denied attempts. | `IAuthN`, `IAccessPolicy` | `IOidc`, `IUserRepo` |
 | C05 | Stream Service | Registers, updates, activates/deactivates, and restarts streams. | `IStreamMgmt` | `IAccessPolicy`, `IStreamRepo`, `IVideoSource`, `IRunnerControl` |
 | C06 | Stream Health Monitor | Probes active, non-degraded streams; marks dead streams degraded and suspends their processing. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
-| C07 | Incident Service | Latest incidents, analysis by stream and period with paging and daily aggregates, incident resolution. | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo` |
+| C07 | Incident Service | Latest incidents, analysis by stream and period with server-side period validation, paging and daily aggregates, incident resolution. | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo` |
 | C08 | Notification Service | On `incident.detected`, creates recipient and alert records and dispatches by effective latency priority. | — | `IEventBus`, `IIncidentRepo`, `IUserRepo`, `INotifyDelivery` |
 | C09 | Metrics Service `«proposed»` | Validates and stores evaluation-metrics records; publishes `metrics.recorded`. | `IMetricsRecording` | `IAccessPolicy`, `IIncidentRepo`, `IMlRepo`, `IEventBus` |
 | C10 | Fine-tuning Service `«proposed»` | Maps reviewed records to labels, rejects an empty labeled set with 409, creates a queued job, and launches it as a Kubernetes job. | `IFineTuning` | `IAccessPolicy`, `IMlRepo`, `IK8sJobs` |
@@ -102,7 +102,7 @@ All eight baseline entities belong to exactly one repository, R1–R3.
 
 | Interface | Provider | Consumers | Operations / contract |
 |---|---|---|---|
-| `IRestApi` | API Gateway | Web UI, CLI | `POST /streams`, `PATCH /streams/{id}`, `POST /streams/{id}/restart`, `GET /incidents/analysis`, `GET /incidents/latest`, `POST /incidents/{id}/resolve`, `POST /evaluation-metrics`, `POST /fine-tuning`. Statuses 200, 201, 202, 401, 403, 409, 422, 503 + `Retry-After`. |
+| `IRestApi` | API Gateway | Web UI, CLI | `POST /streams`, `PATCH /streams/{id}`, `POST /streams/{id}/restart`, `GET /incidents/analysis?stream&start&end&page&pageSize`, `GET /incidents/latest`, `POST /incidents/{id}/resolve`, `POST /evaluation-metrics`, `POST /fine-tuning`. Statuses 200, 201, 202, 401, 403, 409, 422, 503 + `Retry-After`. |
 | `IAuthN` | Auth Service | API Gateway | `validate(token) → Principal{userId, orgId, permissions} \| Invalid` |
 | `IAccessPolicy` | Auth Service | Stream, Incident, Metrics, Fine-tuning services | `canAccess(principal, ownerOrgId, permission) → allow \| deny`; a deny reveals no records or counts and is logged. |
 | `IStreamMgmt` | Stream Service | API Gateway | `register(stream) → id` with `degraded = false`, `update`, `setActive`, `restart(id)` |
@@ -145,7 +145,30 @@ Kubernetes is also a consumer of the internal `IHealthProbe` and
 | Record metrics | UI → API Gateway → Auth → Metrics Service → IncidentRepository, ModelDataRepository → Event Bus |
 | Fine-tuning | UI → API Gateway → Auth → Fine-tuning Service → ModelDataRepository → Kubernetes → Training Runner → Model Registry |
 
-## 6. Open questions
+## 6. Architecture decisions
+
+### AD-1. Incident query contract
+
+The interaction model and the requirements disagree on incident queries: the
+latest-incidents sequence sorts by `confidence` with a client-chosen
+`limit`, and the analysis sequence validates `from <= to` only in the
+Interface and has no paging. The component contract follows the requirements,
+because they are the acceptance source:
+
+| Aspect | Interaction model | Component contract `IIncidentQuery` |
+|---|---|---|
+| Latest incidents order | `confidence DESC` | `created_at DESC, id DESC` — REQ-07 |
+| Latest incidents size | `limit = N` from the client | at most 20, no client limit — REQ-07 |
+| Period semantics | `from <= to` | `created_at >= start AND created_at < end` — REQ-03 |
+| Invalid period | rejected in the Interface | rejected by the Incident Service with `ValidationError` → `422`, no incidents queried — REQ-08 |
+| Empty result | empty-state summary | empty collection, `totalCount = 0`, not an error — REQ-09 |
+| Paging | none | `page`, `pageSize` default 50, max 100 — NFR-01 |
+
+Validation belongs to the Incident Service, not to the UI: REST and CLI
+clients call `IRestApi` directly and must hit the same rule. A check in the Web
+UI is only a convenience.
+
+## 7. Open questions
 
 1. Mapping of the IdP subject to `USERS.id`: `USERS` has no external identity
    attribute.
