@@ -1,0 +1,106 @@
+flowchart TB
+    subgraph Client["Client"]
+        direction TB
+        Start((Start))
+        Request["Request fine-tuning"]
+        Started["Show fine-tuning started"]
+        NoEligible["Show no eligible instances"]
+        RequestEnd((Request end))
+    end
+
+    subgraph Interface["Interface"]
+        direction TB
+        Post["POST /fine-tuning"]
+        AcceptedResponse["Receive 202 Accepted (jobId)"]
+        ConflictResponse["Receive 409 Conflict"]
+    end
+
+    subgraph API["API Gateway"]
+        direction TB
+        StartCall["startFineTuning(orgId)"]
+        Return202["Return 202 Accepted (jobId)"]
+        Return409["Return 409 Conflict"]
+    end
+
+    subgraph Service["Fine-tuning Service"]
+        direction TB
+        Select["Request reviewed records for orgId"]
+        Loop{"Another reviewed record?"}
+        Metric{"Metric value?"}
+        Fight["Map TP or FN to fight"]
+        NoFight["Map TN or FP to no-fight"]
+        Skip["Skip NULL metric"]
+        AddFight["Add labeled record"]
+        AddNoFight["Add labeled record"]
+        Eligible{"Any labeled records?"}
+        NoLabels["No determinable label"]
+        CreateJob["Create queued training job and dataset"]
+    end
+
+    subgraph Database["Database"]
+        direction TB
+        Persist["INSERT training job and dataset"]
+        Stored["Return jobId"]
+        Fetch["Load labeled instances for jobId"]
+        Loaded["Return training instances"]
+        ProgressWrite["UPDATE job progress (no reply)"]
+        MarkComplete["UPDATE job status = completed"]
+        CompleteAck["Return ok"]
+    end
+
+    subgraph Orchestrator["Job Orchestrator"]
+        direction TB
+        Launch["Request runner launch (jobId)"]
+        LaunchAccepted["Return accepted"]
+        AsyncFork(("Fork: respond and run asynchronously"))
+        SendStart["Send asynchronous start(jobId)"]
+    end
+
+    subgraph Runner["Training Runner"]
+        direction TB
+        AcceptStart["Accept start(jobId)"]
+        Load["Request labeled instances"]
+        Fork(("Fork"))
+        Epochs{"Another training epoch?"}
+        Train["Train on labeled instances"]
+        TrainDone["Training finished"]
+        Report["Report progress"]
+        StillRunning{"Training still running?"}
+        ProgressDone["Progress reporting finished"]
+        Join(("Join"))
+        Save["Save fine-tuned model"]
+        Complete["Mark training complete"]
+        JobEnd((Training job end))
+    end
+
+    subgraph Metrics["Evaluation Metrics"]
+        direction TB
+        Reviewed["findReviewed(orgId)"]
+        Records["Return reviewed records"]
+    end
+
+    subgraph Registry["Model Registry"]
+        direction TB
+        Store["Store model version"]
+        Version["Return model version"]
+    end
+
+    Start --> Request --> Post --> StartCall --> Select --> Reviewed --> Records --> Loop
+    Loop -- "Yes" --> Metric
+    Metric -- "TP or FN" --> Fight --> AddFight --> Loop
+    Metric -- "TN or FP" --> NoFight --> AddNoFight --> Loop
+    Metric -- "NULL" --> Skip --> Loop
+    Loop -- "No" --> Eligible
+
+    Eligible -- "No" --> NoLabels --> Return409 --> ConflictResponse --> NoEligible --> RequestEnd
+    Eligible -- "Yes" --> CreateJob --> Persist --> Stored --> Launch --> LaunchAccepted --> AsyncFork
+    AsyncFork --> Return202 --> AcceptedResponse --> Started --> RequestEnd
+    AsyncFork --> SendStart --> AcceptStart --> Load --> Fetch --> Loaded --> Fork
+
+    Fork --> Epochs
+    Epochs -- "Yes" --> Train --> Epochs
+    Epochs -- "No" --> TrainDone --> Join
+    Fork --> Report --> ProgressWrite --> StillRunning
+    StillRunning -- "Yes" --> Report
+    StillRunning -- "No" --> ProgressDone --> Join
+    Join --> Save --> Store --> Version --> Complete --> MarkComplete --> CompleteAck --> JobEnd
