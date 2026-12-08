@@ -1,0 +1,154 @@
+# Lab 5 — Component Architecture Specification
+
+## 1. Purpose
+
+This document specifies the component architecture of the **Affray Notifier
+Platform**: its modules, their provided and required interfaces, dependencies,
+the system boundary, and external integrations. The diagram is
+[component-diagram.mmd](./component-diagram.mmd); the traceability audit is
+[audit.md](./audit.md) and the defense is [DEFENSE.md](./DEFENSE.md).
+
+The components realize the data model in [lab-1](../lab-1/er-data-model.mmd),
+the requirements in [lab-2](../lab-2/requirements/EARS.md), the interactions in
+[lab-3](../lab-3/Sequence-diagrams.md), and the fine-tuning process in
+[lab-4](../lab-4/UC-03.2-activity.mmd).
+
+## 2. System boundary
+
+**Inside the boundary:** UI clients, API Gateway, services, detection and ML
+workers, messaging, Data Access repositories, and the relational database.
+
+**Outside the boundary:**
+
+| Element | Kind | Reason |
+|---|---|---|
+| Incident analyst, Stream manager, Model reviewer | Actors | Organization users with different role permissions. |
+| Identity Provider — OAuth 2.0 / OIDC | External integration | Issues and signs tokens; the platform only validates them. |
+| Video Sources — IP cameras / RTSP | External integration | Owned by customer organizations; the platform reads frames, probes, and restarts them. |
+| Notification Gateway — Email / SMS / Push | External integration | Delivery channels behind `notification_type`; delivery itself is out of scope. |
+| Kubernetes + ArgoCD | External platform | Runs pods and jobs, probes `/healthz`, recreates failed runners. |
+
+Payment is not applicable: no model has billing or payment entities. Public
+training datasets are used offline and are not a runtime dependency.
+
+Web UI, CLI, and REST are interfaces of the platform, not actors. REST is the
+API Gateway's provided interface `IRestApi`.
+
+## 3. Modules
+
+Stereotypes: `«UI»`, `«API»`, `«service»`, `«worker»`, `«repository»`.
+`«proposed»` marks a component that persists data not present in the
+baseline ER model.
+
+### 3.1 UI
+
+| ID | Component | Responsibility | Provides | Requires |
+|---|---|---|---|---|
+| C01 | Web UI | Analysis, latest incidents, stream management, metrics, fine-tuning; English text; latest two releases of major browsers. | — | `IRestApi` |
+| C02 | CLI | Same operations from the command line; English text. | — | `IRestApi` |
+
+### 3.2 API
+
+| ID | Component | Responsibility | Provides | Requires |
+|---|---|---|---|---|
+| C03 | API Gateway | Single REST entry point: token check, routing, error mapping 401/403/409/422, limit of 50 concurrent users with `503 + Retry-After`. | `IRestApi` | `IAuthN`, `IStreamMgmt`, `IIncidentQuery`, `IMetricsRecording`, `IFineTuning` |
+
+### 3.3 Services
+
+| ID | Component | Responsibility | Provides | Requires |
+|---|---|---|---|---|
+| C04 | Auth Service | Validates OIDC tokens, resolves the principal, and enforces the organization access policy; logs denied attempts. | `IAuthN`, `IAccessPolicy` | `IOidc`, `IUserRepo` |
+| C05 | Stream Service | Registers, updates, activates/deactivates, and restarts streams. | `IStreamMgmt` | `IAccessPolicy`, `IStreamRepo`, `IVideoSource`, `IRunnerControl` |
+| C06 | Stream Health Monitor | Probes active, non-degraded streams; marks dead streams degraded and suspends their processing. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
+| C07 | Incident Service | Latest incidents, analysis by stream and period with paging and daily aggregates, incident resolution. | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo` |
+| C08 | Notification Service | On `incident.detected`, creates recipient and alert records and dispatches by effective latency priority. | — | `IEventBus`, `IIncidentRepo`, `IUserRepo`, `INotifyDelivery` |
+| C09 | Metrics Service `«proposed»` | Validates and stores evaluation-metrics records; publishes `metrics.recorded`. | `IMetricsRecording` | `IAccessPolicy`, `IIncidentRepo`, `IMlRepo`, `IEventBus` |
+| C10 | Fine-tuning Service `«proposed»` | Maps reviewed records to labels, rejects an empty labeled set with 409, creates a queued job, and launches it as a Kubernetes job. | `IFineTuning` | `IAccessPolicy`, `IMlRepo`, `IK8sJobs` |
+
+### 3.4 Detection and ML runtime
+
+| ID | Component | Responsibility | Provides | Requires |
+|---|---|---|---|---|
+| C11 | Frame Ingestor | Pulls frames from active video sources into per-stream queues. | — | `IVideoSource`, `IFrameQueue` |
+| C12 | Data-stream Runner | Runs the temporal fight detector on frame sequences, writes unresolved incidents, publishes `incident.detected`, sends heartbeats, suspends/resumes streams, exits safely. | `IRunnerControl` | `IFrameQueue`, `IModelArtifacts`, `IIncidentRepo`, `IEventBus`, `IHeartbeat` |
+| C13 | Queue Watchdog | Tracks heartbeats, answers liveness probes, requests a safe exit on stall. | `IHeartbeat`, `IHealthProbe` | `IRunnerControl` |
+| C14 | Training Runner `«proposed»` | Loads labeled instances, trains with parallel progress reporting, saves the model, marks the job completed. | `ITrainingRun` | `IMlRepo`, `IModelArtifacts` |
+| C15 | Model Registry `«proposed»` | Stores versioned models and serves the current one. | `IModelArtifacts` | — |
+
+### 3.5 Messaging
+
+| ID | Component | Responsibility | Provides |
+|---|---|---|---|
+| C16 | Message Queue | Per-stream frame queues with ack and requeue. | `IFrameQueue` |
+| C17 | Event Bus | Domain events `incident.detected`, `stream.degraded`, `metrics.recorded`. | `IEventBus` |
+
+### 3.6 Data Access and database
+
+Each repository owns a disjoint set of tables; only repositories use `ISql`.
+
+| ID | Repository | Provides | Owns tables | Requires |
+|---|---|---|---|---|
+| R1 | UserRepository | `IUserRepo` | `ORGANIZATIONS`, `USERS`, `ROLES` | `ISql` |
+| R2 | StreamRepository | `IStreamRepo` | `VIDEO_STREAMS`, `LOCATIONS`; proposed `degraded` flag | `ISql` |
+| R3 | IncidentRepository | `IIncidentRepo` | `INCIDENTS`, `INCIDENT_RECIPIENTS`, `INCIDENT_ALERTS` | `ISql` |
+| R4 | ModelDataRepository `«proposed»` | `IMlRepo` | proposed `EVALUATION_METRICS_RECORDS`, `TRAINING_JOBS` | `ISql` |
+| DB | Relational Database | `ISql` | all tables | — |
+
+All eight baseline entities belong to exactly one repository, R1–R3.
+
+## 4. Interfaces
+
+### 4.1 Internal
+
+| Interface | Provider | Consumers | Operations / contract |
+|---|---|---|---|
+| `IRestApi` | API Gateway | Web UI, CLI | `POST /streams`, `PATCH /streams/{id}`, `POST /streams/{id}/restart`, `GET /incidents/analysis`, `GET /incidents/latest`, `POST /incidents/{id}/resolve`, `POST /evaluation-metrics`, `POST /fine-tuning`. Statuses 200, 201, 202, 401, 403, 409, 422, 503 + `Retry-After`. |
+| `IAuthN` | Auth Service | API Gateway | `validate(token) → Principal{userId, orgId, permissions} \| Invalid` |
+| `IAccessPolicy` | Auth Service | Stream, Incident, Metrics, Fine-tuning services | `canAccess(principal, ownerOrgId, permission) → allow \| deny`; a deny reveals no records or counts and is logged. |
+| `IStreamMgmt` | Stream Service | API Gateway | `register(stream) → id` with `degraded = false`, `update`, `setActive`, `restart(id)` |
+| `IIncidentQuery` | Incident Service | API Gateway | `getLatest` → at most 20, `created_at DESC, id DESC`; `analyze(streamId, start, end, page, pageSize)` → `created_at ∈ [start, end)`, page 50 by default, 100 max, `ValidationError` if an endpoint is missing or `start >= end`, empty result with `totalCount = 0`; `resolve(id, comment)` sets `resolved`, `resolved_at`, `resolved_by_user_id`. |
+| `IMetricsRecording` | Metrics Service | API Gateway | `createRecords([{incidentId, metric ∈ {FP, TP, TN, FN, null}}]) → ids \| ValidationError \| AccessDenied` |
+| `IFineTuning` | Fine-tuning Service | API Gateway | `startFineTuning() → Accepted(jobId) \| NothingToTrain` |
+| `IRunnerControl` | Data-stream Runner | Stream Service, Health Monitor, Watchdog | `suspend(streamId)`, `resume(streamId)`, `requestSafeExit(reason)`: stop intake ≤ 5 s, release in-flight work ≤ 25 s, exit ≤ 30 s |
+| `IHeartbeat` | Queue Watchdog | Data-stream Runner | `heartbeat(runnerId, timestamp)`, one-way |
+| `IHealthProbe` | Queue Watchdog | Kubernetes | `GET /healthz → 200 \| 503` |
+| `ITrainingRun` | Training Runner | Kubernetes | `start(jobId)`, asynchronous |
+| `IModelArtifacts` | Model Registry | Data-stream Runner, Training Runner | `save(model) → version`, `loadCurrent() → model` |
+| `IFrameQueue` | Message Queue | Frame Ingestor, Data-stream Runner | `publish`, `consume`, `ack`, `requeue` |
+| `IEventBus` | Event Bus | Runner, Health Monitor, Metrics Service publish; Notification Service subscribes | `incident.detected`, `stream.degraded`, `metrics.recorded` |
+| `IUserRepo` | R1 | Auth Service, Notification Service | `findUser`, `findRole`, `findOrgUsers(orgId, permission)` |
+| `IStreamRepo` | R2 | Stream Service, Health Monitor, Incident Service | `insert`, `update`, `findActiveNotDegraded`, `setDegraded`, `findOwnerOrg`, `findMetadata` |
+| `IIncidentRepo` | R3 | Runner, Incident, Notification, Metrics services | `create`, `findByStreamAndRange`, `count`, `dailyAggregates`, `findLatest`, `findOwnerOrg`, `resolve`, `addRecipients`, `createAlert` |
+| `IMlRepo` | R4 | Metrics Service, Fine-tuning Service, Training Runner | `createRecords`, `findReviewed(orgId)`, `createJob → jobId`, `loadInstances(jobId)`, `updateProgress`, `setStatus` |
+| `ISql` | Relational Database | R1–R4 | SQL over a connection pool |
+
+### 4.2 External
+
+| Interface | External provider | Internal consumer | Contract |
+|---|---|---|---|
+| `IOidc` | Identity Provider | Auth Service | Authorization-code login, signed JWT tokens, JWKS. |
+| `IVideoSource` | Video Sources | Frame Ingestor, Health Monitor, Stream Service | RTSP frames, last-frame probe, `restart()`. |
+| `INotifyDelivery` | Notification Gateway | Notification Service | `send(channel, user, message, priority)`; no delivery guarantee is specified. |
+| `IK8sJobs` | Kubernetes | Fine-tuning Service | Create a training job that starts the Training Runner. |
+
+Kubernetes is also a consumer of the internal `IHealthProbe` and
+`ITrainingRun`.
+
+## 5. Main flows
+
+| Flow | Path |
+|---|---|
+| Detection | Video Sources → Frame Ingestor → Message Queue → Data-stream Runner → IncidentRepository; Runner → Event Bus → Notification Service → Notification Gateway |
+| Runner safe exit | Runner → Watchdog heartbeat; Kubernetes → Watchdog `/healthz`; Watchdog → Runner `requestSafeExit` |
+| Dead stream | Health Monitor probes the source, sets `degraded`, suspends the Runner; restart: API → Stream Service → source `restart` → Runner `resume` |
+| Incident review | UI → API Gateway → Auth → Incident Service → Access Policy → IncidentRepository |
+| Record metrics | UI → API Gateway → Auth → Metrics Service → IncidentRepository, ModelDataRepository → Event Bus |
+| Fine-tuning | UI → API Gateway → Auth → Fine-tuning Service → ModelDataRepository → Kubernetes → Training Runner → Model Registry |
+
+## 6. Open questions
+
+1. Mapping of the IdP subject to `USERS.id`: `USERS` has no external identity
+   attribute.
+2. Notification recipient selection and the latency-priority scale.
+3. A role permission for metrics and fine-tuning; current roles have none.
+4. Persistence of denied-access audit events.
