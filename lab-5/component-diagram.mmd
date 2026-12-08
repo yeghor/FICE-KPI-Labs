@@ -1,0 +1,182 @@
+---
+title: Affray Notifier Platform - Component Diagram
+---
+%% Notation: component --- interface   = provided interface, lollipop
+%%           component -.-> interface  = required interface, use dependency
+%% «external» = outside the system boundary
+flowchart TB
+  Analyst["Actor: Incident analyst"]
+  StreamManager["Actor: Stream manager"]
+  ModelReviewer["Actor: Model reviewer"]
+
+  subgraph Platform["Affray Notifier Platform - system boundary"]
+    direction TB
+
+    subgraph UI["UI layer"]
+      WebUI["«UI» Web UI"]
+      CLI["«UI» CLI"]
+    end
+
+    subgraph APIL["API layer"]
+      GW["«API» API Gateway"]
+      IRestApi(("IRestApi"))
+    end
+
+    subgraph SVC["Services"]
+      Auth["«service» Auth Service"]
+      StreamSvc["«service» Stream Service"]
+      Monitor["«service» Stream Health Monitor"]
+      IncidentSvc["«service» Incident Service"]
+      Notify["«service» Notification Service"]
+      MetricsSvc["«service» Metrics Service"]
+      FineTune["«service» Fine-tuning Service"]
+      IAuthN(("IAuthN"))
+      IAccessPolicy(("IAccessPolicy"))
+      IStreamMgmt(("IStreamMgmt"))
+      IIncidentQuery(("IIncidentQuery"))
+      IMetricsRecording(("IMetricsRecording"))
+      IFineTuning(("IFineTuning"))
+    end
+
+    subgraph ML["Detection and ML runtime"]
+      Ingestor["«worker» Frame Ingestor"]
+      Runner["«worker» Data-stream Runner"]
+      Watchdog["«worker» Queue Watchdog"]
+      Trainer["«worker» Training Runner"]
+      Registry["«service» Model Registry"]
+      IRunnerControl(("IRunnerControl"))
+      IHeartbeat(("IHeartbeat"))
+      IHealthProbe(("IHealthProbe"))
+      ITrainingRun(("ITrainingRun"))
+      IModelArtifacts(("IModelArtifacts"))
+    end
+
+    subgraph MSG["Messaging"]
+      MQ[["Message Queue"]]
+      Bus[["Event Bus"]]
+      IFrameQueue(("IFrameQueue"))
+      IEventBus(("IEventBus"))
+    end
+
+    subgraph DAL["Data Access layer"]
+      UserRepo["«repository» UserRepository"]
+      StreamRepo["«repository» StreamRepository"]
+      IncidentRepo["«repository» IncidentRepository"]
+      MlRepo["«repository» ModelDataRepository"]
+      IUserRepo(("IUserRepo"))
+      IStreamRepo(("IStreamRepo"))
+      IIncidentRepo(("IIncidentRepo"))
+      IMlRepo(("IMlRepo"))
+    end
+
+    subgraph DBL["Database"]
+      DB[("Relational Database")]
+      ISql(("ISql"))
+    end
+  end
+
+  subgraph EXT["External systems"]
+    IdP["«external» Identity Provider<br/>OAuth 2.0 / OIDC"]
+    Cameras["«external» Video Sources<br/>IP cameras / RTSP"]
+    NotifGw["«external» Notification Gateway<br/>Email / SMS / Push"]
+    K8s["«external» Kubernetes + ArgoCD"]
+    IOidc(("IOidc"))
+    IVideoSource(("IVideoSource"))
+    INotifyDelivery(("INotifyDelivery"))
+    IK8sJobs(("IK8sJobs"))
+  end
+
+  %% ---------------- provided interfaces ----------------
+  GW --- IRestApi
+  Auth --- IAuthN
+  Auth --- IAccessPolicy
+  StreamSvc --- IStreamMgmt
+  IncidentSvc --- IIncidentQuery
+  MetricsSvc --- IMetricsRecording
+  FineTune --- IFineTuning
+  Runner --- IRunnerControl
+  Watchdog --- IHeartbeat
+  Watchdog --- IHealthProbe
+  Trainer --- ITrainingRun
+  Registry --- IModelArtifacts
+  MQ --- IFrameQueue
+  Bus --- IEventBus
+  UserRepo --- IUserRepo
+  StreamRepo --- IStreamRepo
+  IncidentRepo --- IIncidentRepo
+  MlRepo --- IMlRepo
+  DB --- ISql
+  IdP --- IOidc
+  Cameras --- IVideoSource
+  NotifGw --- INotifyDelivery
+  K8s --- IK8sJobs
+
+  %% ---------------- required interfaces ----------------
+  Analyst --> WebUI
+  Analyst --> CLI
+  StreamManager --> WebUI
+  ModelReviewer --> WebUI
+
+  WebUI -.-> IRestApi
+  CLI -.-> IRestApi
+
+  GW -.->|every route| IAuthN
+  GW -.-> IStreamMgmt
+  GW -.-> IIncidentQuery
+  GW -.-> IMetricsRecording
+  GW -.-> IFineTuning
+
+  Auth -.-> IOidc
+  Auth -.-> IUserRepo
+
+  StreamSvc -.->|can_manage_streams| IAccessPolicy
+  StreamSvc -.-> IStreamRepo
+  StreamSvc -.-> IVideoSource
+  StreamSvc -.-> IRunnerControl
+
+  Monitor -.-> IStreamRepo
+  Monitor -.-> IVideoSource
+  Monitor -.-> IRunnerControl
+  Monitor -.-> IEventBus
+
+  IncidentSvc -.->|can_view_incidents, can_resolve_incident| IAccessPolicy
+  IncidentSvc -.-> IIncidentRepo
+  IncidentSvc -.-> IStreamRepo
+
+  Notify -.-> IEventBus
+  Notify -.-> IIncidentRepo
+  Notify -.-> IUserRepo
+  Notify -.-> INotifyDelivery
+
+  MetricsSvc -.->|can_review_model| IAccessPolicy
+  MetricsSvc -.-> IIncidentRepo
+  MetricsSvc -.-> IMlRepo
+  MetricsSvc -.-> IEventBus
+
+  FineTune -.->|can_review_model| IAccessPolicy
+  FineTune -.-> IMlRepo
+  FineTune -.-> IK8sJobs
+
+  Ingestor -.-> IVideoSource
+  Ingestor -.-> IFrameQueue
+
+  Runner -.-> IFrameQueue
+  Runner -.-> IModelArtifacts
+  Runner -.-> IIncidentRepo
+  Runner -.-> IEventBus
+  Runner -.-> IHeartbeat
+
+  Watchdog -.-> IRunnerControl
+  K8s -.-> IHealthProbe
+  K8s -.-> ITrainingRun
+
+  Trainer -.-> IMlRepo
+  Trainer -.-> IModelArtifacts
+
+  UserRepo -.-> ISql
+  StreamRepo -.-> ISql
+  IncidentRepo -.-> ISql
+  MlRepo -.-> ISql
+
+  classDef ext fill:#eeeeee,stroke:#777777,color:#222222
+  class IdP,Cameras,NotifGw,K8s ext
