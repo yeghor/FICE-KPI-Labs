@@ -120,7 +120,7 @@ flowchart TB
   WebUI -.-> IRestApi
   CLI -.-> IRestApi
 
-  GW -.-> IAuthN
+  GW -.->|every route| IAuthN
   GW -.-> IStreamMgmt
   GW -.-> IIncidentQuery
   GW -.-> IMetricsRecording
@@ -129,7 +129,7 @@ flowchart TB
   Auth -.-> IOidc
   Auth -.-> IUserRepo
 
-  StreamSvc -.-> IAccessPolicy
+  StreamSvc -.->|can_manage_streams| IAccessPolicy
   StreamSvc -.-> IStreamRepo
   StreamSvc -.-> IVideoSource
   StreamSvc -.-> IRunnerControl
@@ -139,7 +139,7 @@ flowchart TB
   Monitor -.-> IRunnerControl
   Monitor -.-> IEventBus
 
-  IncidentSvc -.-> IAccessPolicy
+  IncidentSvc -.->|can_view_incidents, can_resolve_incident| IAccessPolicy
   IncidentSvc -.-> IIncidentRepo
   IncidentSvc -.-> IStreamRepo
 
@@ -148,12 +148,12 @@ flowchart TB
   Notify -.-> IUserRepo
   Notify -.-> INotifyDelivery
 
-  MetricsSvc -.-> IAccessPolicy
+  MetricsSvc -.->|can_review_model| IAccessPolicy
   MetricsSvc -.-> IIncidentRepo
   MetricsSvc -.-> IMlRepo
   MetricsSvc -.-> IEventBus
 
-  FineTune -.-> IAccessPolicy
+  FineTune -.->|can_review_model| IAccessPolicy
   FineTune -.-> IMlRepo
   FineTune -.-> IK8sJobs
 

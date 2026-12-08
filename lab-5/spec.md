@@ -57,7 +57,7 @@ Data that the components need beyond the baseline ER model is defined in
 
 | ID | Component | Responsibility | Provides | Requires |
 |---|---|---|---|---|
-| C04 | Auth Service | Validates OIDC tokens, resolves the principal, and enforces the organization access policy; logs denied attempts. | `IAuthN`, `IAccessPolicy` | `IOidc`, `IUserRepo` |
+| C04 | Auth Service | Validates OIDC tokens, resolves the principal, and enforces the permission and organization checks of AD-2; logs denied attempts. | `IAuthN`, `IAccessPolicy` | `IOidc`, `IUserRepo` |
 | C05 | Stream Service | Registers, updates, activates/deactivates, and restarts streams. | `IStreamMgmt` | `IAccessPolicy`, `IStreamRepo`, `IVideoSource`, `IRunnerControl` |
 | C06 | Stream Health Monitor | Probes active, non-degraded streams; marks dead streams degraded and suspends their processing. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
 | C07 | Incident Service | Latest incidents, analysis by stream and period with server-side period validation, paging and daily aggregates, incident resolution. | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo` |
@@ -107,6 +107,7 @@ so that no component depends on undefined data.
 | Table / attribute | Owner | Columns | Used by |
 |---|---|---|---|
 | `VIDEO_STREAMS.degraded` | R2 | `boolean`, `false` on creation | Stream Service, Health Monitor |
+| `ROLES.can_review_model` | R1 | `boolean`; submit evaluation metrics and request fine-tuning | Auth Service |
 | `USERS.external_subject` | R1 | `string`, unique; the IdP `sub` claim | Auth Service |
 | `EVALUATION_METRICS_RECORDS` | R4 | `id` PK; `incident_id` FK → `INCIDENTS`; `submitted_by_user_id` FK → `USERS`; `metric` ∈ {`FP`, `TP`, `TN`, `FN`} or `NULL`; `status` ∈ {`submitted`, `reviewed`}, initial `submitted`; `created_at`; `reviewed_at` nullable | Metrics Service, Fine-tuning Service |
 | `TRAINING_JOBS` | R4 | `id` PK; `organization_id` FK → `ORGANIZATIONS`; `requested_by_user_id` FK → `USERS`; `status` ∈ {`queued`, `running`, `completed`, `failed`}; `progress`; `model_version` nullable; `created_at`; `completed_at` nullable | Fine-tuning Service, Training Runner |
@@ -126,7 +127,7 @@ so it is not duplicated.
 |---|---|---|---|
 | `IRestApi` | API Gateway | Web UI, CLI | `POST /streams`, `PATCH /streams/{id}`, `POST /streams/{id}/restart`, `GET /incidents/analysis?stream&start&end&page&pageSize`, `GET /incidents/latest`, `POST /incidents/{id}/resolve`, `POST /evaluation-metrics`, `POST /fine-tuning`. Statuses 200, 201, 202, 401, 403, 409, 422, 503 + `Retry-After`. |
 | `IAuthN` | Auth Service | API Gateway | `validate(token) → Principal{userId, orgId, permissions} \| Invalid` |
-| `IAccessPolicy` | Auth Service | Stream, Incident, Metrics, Fine-tuning services | `canAccess(principal, ownerOrgId, permission) → allow \| deny`; a deny reveals no records or counts and is logged. |
+| `IAccessPolicy` | Auth Service | Stream, Incident, Metrics, Fine-tuning services | `canAccess(principal, ownerOrgId, permission) → allow \| deny`; the permission per route is fixed by AD-2; a deny reveals no records or counts and is logged. |
 | `IStreamMgmt` | Stream Service | API Gateway | `register(stream) → id` with `degraded = false`, `update`, `setActive`, `restart(id)` |
 | `IIncidentQuery` | Incident Service | API Gateway | `getLatest` → at most 20, `created_at DESC, id DESC`; `analyze(streamId, start, end, page, pageSize)` → `created_at ∈ [start, end)`, page 50 by default, 100 max, `ValidationError` if an endpoint is missing or `start >= end`, empty result with `totalCount = 0`; `resolve(id, comment)` sets `resolved`, `resolved_at`, `resolved_by_user_id`. |
 | `IMetricsRecording` | Metrics Service | API Gateway | `createRecords([{incidentId, metric ∈ {FP, TP, TN, FN, null}}]) → ids \| ValidationError \| AccessDenied` |
@@ -190,7 +191,36 @@ Validation belongs to the Incident Service, not to the UI: REST and CLI
 clients call `IRestApi` directly and must hit the same rule. A check in the Web
 UI is only a convenience.
 
+### AD-2. Authorization on every route
+
+The interaction and process models authorize some calls but not others: the
+fine-tuning flow goes from the API Gateway to the Fine-tuning Service without
+an authorization step, stream registration and restart do not check
+`can_manage_streams`, and metrics recording checks only organization
+membership. The architecture applies one rule to every route:
+
+1. The API Gateway calls `IAuthN.validate` for every `IRestApi` request; a
+   missing or invalid token returns `401` and reaches no service.
+2. The service that owns the resource calls `IAccessPolicy.canAccess` with the
+   route's permission and the resource's owner organization before reading or
+   writing data.
+3. A deny returns `403` with no records or counts and appends an
+   `AUDIT_EVENTS` row.
+
+| Route | Service | Permission | Owner organization |
+|---|---|---|---|
+| `POST /streams` | Stream Service | `can_manage_streams` | principal's organization |
+| `PATCH /streams/{id}`, `POST /streams/{id}/restart` | Stream Service | `can_manage_streams` | `VIDEO_STREAMS.organization_id` |
+| `GET /incidents/analysis` | Incident Service | `can_view_incidents` | the selected stream's organization |
+| `GET /incidents/latest` | Incident Service | `can_view_incidents` | principal's organization |
+| `POST /incidents/{id}/resolve` | Incident Service | `can_resolve_incident` | the incident's stream organization |
+| `POST /evaluation-metrics` | Metrics Service | `can_review_model` | each incident's stream organization |
+| `POST /fine-tuning` | Fine-tuning Service | `can_review_model` | principal's organization; only its reviewed records are used |
+
+Internal callers — the Health Monitor and Watchdog using `IRunnerControl` —
+run inside the boundary and are not user requests; a restart by an operator
+always goes through `POST /streams/{id}/restart`.
+
 ## 7. Open questions
 
 1. Notification recipient selection and the latency-priority scale.
-2. A role permission for metrics and fine-tuning; current roles have none.
