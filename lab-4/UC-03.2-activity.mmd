@@ -1,104 +1,201 @@
+%% UC-03.2 Fine-tuning Process: UML activity diagram (Mermaid flowchart with swimlanes)
 flowchart TB
-    subgraph Client["Client"]
+    classDef bar fill:#000,stroke:#000,color:#000
+
+    subgraph Client["Client (Model reviewer)"]
         direction TB
-        Start((Start))
-        Request["Request fine-tuning"]
-        Started["Show fine-tuning started"]
-        NoEligible["Show no eligible instances"]
-        RequestEnd((Request end))
+        Start(("Start"))
+        C_Send>"SEND request fine-tuning"]
+        C_Started["Show 'fine-tuning started (jobId)'"]
+        C_StartedEnd(("Client flow end"))
+        C_Rejected["Show 'no eligible instances'"]
+        C_End(("End: rejected"))
+        C_Denied["Show 'access denied'"]
+        C_DeniedEnd(("End: access denied"))
+        C_Failed["Show 'fine-tuning could not start'"]
+        C_FailedEnd(("End: not started"))
     end
+
 
     subgraph Interface["Interface"]
         direction TB
-        Post["POST /fine-tuning"]
-        AcceptedResponse["Receive 202 Accepted (jobId)"]
-        ConflictResponse["Receive 409 Conflict"]
+        I_Accept>"ACCEPT request fine-tuning"]
+        I_Post>"SEND POST /fine-tuning"]
+        I_Resp>"ACCEPT HTTP response"]
+        I_Status{"Status?"}
     end
 
     subgraph API["API Gateway"]
         direction TB
-        StartCall["startFineTuning(orgId)"]
-        Return202["Return 202 Accepted (jobId)"]
-        Return409["Return 409 Conflict"]
+        A_Accept>"ACCEPT POST /fine-tuning"]
+        A_Authorize>"SEND authorize(user, organization)"]
+        A_Decision>"ACCEPT allow(orgId) | deny"]
+        A_Allowed{"Authorized?"}
+        A_403>"SEND 403 Forbidden"]
+        A_Call>"SEND startFineTuning(orgId)"]
+        A_Result>"ACCEPT service result"]
+        A_Kind{"Result?"}
+        A_202>"SEND 202 Accepted (jobId)"]
+        A_409>"SEND 409 Conflict"]
+        A_503>"SEND 503 Service Unavailable"]
     end
 
-    subgraph Service["Fine-tuning Service"]
+    subgraph Auth["Auth Service"]
         direction TB
-        Select["Request reviewed records for orgId"]
-        Loop{"Another reviewed record?"}
-        Metric{"Metric value?"}
-        Fight["Map TP or FN to fight"]
-        NoFight["Map TN or FP to no-fight"]
-        Skip["Skip NULL metric"]
-        AddFight["Add labeled record"]
-        AddNoFight["Add labeled record"]
-        Eligible{"Any labeled records?"}
-        NoLabels["No determinable label"]
-        CreateJob["Create queued training job and dataset"]
+        U_Check["Check user is an authorized model reviewer in the organization; reply allow(orgId) or deny"]
     end
 
-    subgraph Database["Database"]
+    subgraph FT["Fine-tuning Service"]
         direction TB
-        Persist["INSERT training job and dataset"]
-        Stored["Return jobId"]
-        Fetch["Load labeled instances for jobId"]
-        Loaded["Return training instances"]
-        ProgressWrite["UPDATE job progress (no reply)"]
-        MarkComplete["UPDATE job status = completed"]
-        CompleteAck["Return ok"]
+        F_Accept>"ACCEPT startFineTuning(orgId)"]
+        F_Find>"SEND findReviewed(orgId)"]
+        F_Records>"ACCEPT reviewed records"]
+        F_Next{"Another reviewed record?"}
+        F_Metric{"Metric value?"}
+        F_Fight["label = fight; add to dataset"]
+        F_NoFight["label = no-fight; add to dataset"]
+        F_Skip["Skip record"]
+        F_Empty{"Labelled dataset empty?"}
+        F_Nothing>"SEND nothing to train"]
+        F_Insert>"SEND INSERT job (queued, dataset)"]
+        F_JobId>"ACCEPT jobId | timeout"]
+        F_JobOk{"jobId received?"}
+        F_Launch>"SEND launchRunner(jobId)"]
+        F_Accepted>"ACCEPT accepted | timeout"]
+        F_LaunchOk{"accepted received?"}
+        F_MarkFailed>"SEND UPDATE job status = failed (one-way)"]
+        F_LaunchFailed>"SEND launch failed"]
+        F_202>"SEND 202 Accepted (jobId)"]
     end
 
-    subgraph Orchestrator["Job Orchestrator"]
+    subgraph Metrics["EVALUATION_METRICS_RECORDS"]
         direction TB
-        Launch["Request runner launch (jobId)"]
-        LaunchAccepted["Return accepted"]
-        SendStart["Send asynchronous start(jobId)"]
+        M_Find["Select reviewed records of orgId; reply records"]
+    end
+
+    subgraph DB["Database"]
+        direction TB
+        D_Insert["Insert queued job + dataset; reply jobId"]
+        D_Load["Select labelled instances of jobId; reply instances"]
+        D_Progress["Store job progress (no reply)"]
+        D_Complete["Set job status = completed; reply ok"]
+        D_Fail["Set job status = failed where status is queued or running (no reply)"]
+    end
+
+    subgraph Orch["Job Orchestrator"]
+        direction TB
+        O_Accept>"ACCEPT launchRunner(jobId)"]
+        O_Fork[" "]:::bar
+        O_Reply>"SEND accepted"]
+        O_ReplyEnd(("flow end"))
+        O_Start>"SEND start(jobId) (async, no wait)"]
+        O_Ack>"ACCEPT runner started | timeout"]
+        O_AckOk{"runner started received?"}
+        O_MarkFailed>"SEND UPDATE job status = failed (one-way)"]
+        O_End(("Orchestrator flow end"))
     end
 
     subgraph Runner["Training Runner"]
         direction TB
-        AcceptStart["Accept start(jobId)"]
-        Load["Request labeled instances"]
-        Fork(("Fork"))
-        Epochs{"Another training epoch?"}
-        Train["Train on labeled instances"]
-        TrainDone["Training finished"]
-        Report["Report progress"]
-        StillRunning{"Training still running?"}
-        ProgressDone["Progress reporting finished"]
-        Join(("Join"))
-        Save["Save fine-tuned model"]
-        Complete["Mark training complete"]
-        JobEnd((Training job end))
-    end
-
-    subgraph Metrics["Evaluation Metrics"]
-        direction TB
-        Reviewed["findReviewed(orgId)"]
-        Records["Return reviewed records"]
+        R_Accept>"ACCEPT start(jobId)"]
+        R_Started>"SEND runner started"]
+        R_Load>"SEND load labelled instances(jobId)"]
+        R_Instances>"ACCEPT training instances | timeout"]
+        R_LoadOk{"instances received?"}
+        R_Fork[" "]:::bar
+        R_Epoch{"Another epoch?"}
+        R_Train["Train one epoch on labelled instances"]
+        R_EpochOk{"Epoch succeeded?"}
+        R_TrainFailed["Training failed"]
+        R_TrainDone["Training finished"]
+        R_Progress>"SEND UPDATE job progress (one-way)"]
+        R_Running{"Training still running?"}
+        R_Join[" "]:::bar
+        R_Trained{"Training succeeded?"}
+        R_Save>"SEND save fine-tuned model"]
+        R_Version>"ACCEPT model version | timeout"]
+        R_SaveOk{"model version received?"}
+        R_Complete>"SEND UPDATE job status = completed"]
+        R_Ok>"ACCEPT ok | timeout"]
+        R_OkOk{"ok received?"}
+        R_End(("End: job completed"))
+        R_Fail>"SEND UPDATE job status = failed (one-way)"]
+        R_FailEnd(("End: job failed"))
     end
 
     subgraph Registry["Model Registry"]
         direction TB
-        Store["Store model version"]
-        Version["Return model version"]
+        G_Store["Store model; reply model version"]
     end
 
-    Start --> Request --> Post --> StartCall --> Select --> Reviewed --> Records --> Loop
-    Loop -- "Yes" --> Metric
-    Metric -- "TP or FN" --> Fight --> AddFight --> Loop
-    Metric -- "TN or FP" --> NoFight --> AddNoFight --> Loop
-    Metric -- "NULL" --> Skip --> Loop
-    Loop -- "No" --> Eligible
 
-    Eligible -- "No" --> NoLabels --> Return409 --> ConflictResponse --> NoEligible --> RequestEnd
-    Eligible -- "Yes" --> CreateJob --> Persist --> Stored --> Launch --> LaunchAccepted --> Return202
-    Return202 --> AcceptedResponse --> Started --> SendStart --> AcceptStart --> Load --> Fetch --> Loaded --> Fork
+    Start --> C_Send -. "message" .-> I_Accept --> I_Post -. "message" .-> A_Accept --> A_Authorize
+    A_Authorize -. "message" .-> U_Check -. "reply" .-> A_Decision --> A_Allowed
+    A_Allowed -- "deny" --> A_403
+    A_Allowed -- "allow" --> A_Call
+    A_Call -. "message" .-> F_Accept --> F_Find -. "message" .-> M_Find -. "reply" .-> F_Records --> F_Next
 
-    Fork --> Epochs
-    Epochs -- "Yes" --> Train --> Epochs
-    Epochs -- "No" --> TrainDone --> Join
-    Fork --> Report --> ProgressWrite --> StillRunning
-    StillRunning -- "Yes" --> Report
-    StillRunning -- "No" --> ProgressDone --> Join
-    Join --> Save --> Store --> Version --> Complete --> MarkComplete --> CompleteAck --> JobEnd
+    F_Next -- "yes" --> F_Metric
+    F_Metric -- "TP or FN" --> F_Fight --> F_Next
+    F_Metric -- "TN or FP" --> F_NoFight --> F_Next
+    F_Metric -- "NULL" --> F_Skip --> F_Next
+    F_Next -- "no" --> F_Empty
+
+    F_Empty -- "yes" --> F_Nothing -. "reply" .-> A_Result
+
+    F_Empty -- "no" --> F_Insert -. "message" .-> D_Insert -. "reply" .-> F_JobId --> F_JobOk
+    F_JobOk -- "no (timeout)" --> F_LaunchFailed
+    F_JobOk -- "yes" --> F_Launch
+    F_Launch -. "message" .-> O_Accept --> O_Fork
+    O_Fork --> O_Reply --> O_ReplyEnd
+    O_Fork --> O_Start
+    O_Reply -. "reply" .-> F_Accepted --> F_LaunchOk
+    F_LaunchOk -- "yes" --> F_202 -. "reply" .-> A_Result
+    F_LaunchOk -- "no (timeout)" --> F_MarkFailed --> F_LaunchFailed
+    F_MarkFailed -. "one-way message" .-> D_Fail
+    F_LaunchFailed -. "reply" .-> A_Result
+
+    A_Result --> A_Kind
+    A_Kind -- "nothing to train" --> A_409
+    A_Kind -- "jobId" --> A_202
+    A_Kind -- "launch failed" --> A_503
+    A_503 -. "reply" .-> I_Resp
+    A_409 -. "reply" .-> I_Resp
+    A_403 -. "reply" .-> I_Resp
+    A_202 -. "reply" .-> I_Resp
+    I_Resp --> I_Status
+    I_Status -- "403" --> C_Denied --> C_DeniedEnd
+    I_Status -- "409" --> C_Rejected --> C_End
+    I_Status -- "202" --> C_Started --> C_StartedEnd
+    I_Status -- "503" --> C_Failed --> C_FailedEnd
+
+    O_Start --> O_Ack --> O_AckOk
+    O_AckOk -- "yes" --> O_End
+    O_AckOk -- "no (timeout)" --> O_MarkFailed --> O_End
+    O_MarkFailed -. "one-way message" .-> D_Fail
+    O_Start -. "async message" .-> R_Accept --> R_Started --> R_Load
+    R_Started -. "message" .-> O_Ack
+    R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_LoadOk
+    R_LoadOk -- "no (timeout)" --> R_Fail
+    R_LoadOk -- "yes" --> R_Fork
+
+    R_Fork --> R_Epoch
+    R_Epoch -- "yes" --> R_Train --> R_EpochOk
+    R_EpochOk -- "yes" --> R_Epoch
+    R_EpochOk -- "no (error)" --> R_TrainFailed --> R_Join
+    R_Epoch -- "no" --> R_TrainDone --> R_Join
+    R_Fork --> R_Progress
+    R_Progress -. "one-way message" .-> D_Progress
+    R_Progress --> R_Running
+    R_Running -- "yes" --> R_Progress
+    R_Running -- "no" --> R_Join
+
+    R_Join --> R_Trained
+    R_Trained -- "no" --> R_Fail
+    R_Trained -- "yes" --> R_Save -. "message" .-> G_Store -. "reply" .-> R_Version --> R_SaveOk
+    R_SaveOk -- "no (timeout)" --> R_Fail
+    R_SaveOk -- "yes" --> R_Complete -. "message" .-> D_Complete -. "reply" .-> R_Ok --> R_OkOk
+    R_OkOk -- "yes" --> R_End
+    R_OkOk -- "no (timeout)" --> R_Fail
+    R_Fail -. "one-way message" .-> D_Fail
+    R_Fail --> R_FailEnd
