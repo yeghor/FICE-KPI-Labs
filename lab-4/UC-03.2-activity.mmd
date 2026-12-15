@@ -10,6 +10,8 @@ flowchart TB
         C_End(("End: rejected"))
         C_Denied["Show 'access denied'"]
         C_DeniedEnd(("End: access denied"))
+        C_Failed["Show 'fine-tuning could not start'"]
+        C_FailedEnd(("End: not started"))
     end
 
 
@@ -33,6 +35,7 @@ flowchart TB
         A_Kind{"Result?"}
         A_202>"SEND 202 Accepted (jobId)"]
         A_409>"SEND 409 Conflict"]
+        A_503>"SEND 503 Service Unavailable"]
     end
 
     subgraph Auth["Auth Service"]
@@ -53,9 +56,13 @@ flowchart TB
         F_Empty{"Labelled dataset empty?"}
         F_Nothing>"SEND nothing to train"]
         F_Insert>"SEND INSERT job (queued, dataset)"]
-        F_JobId[/"ACCEPT jobId"/]
+        F_JobId[/"ACCEPT jobId | timeout"/]
+        F_JobOk{"jobId received?"}
         F_Launch>"SEND launchRunner(jobId)"]
-        F_Accepted[/"ACCEPT accepted"/]
+        F_Accepted[/"ACCEPT accepted | timeout"/]
+        F_LaunchOk{"accepted received?"}
+        F_MarkFailed>"SEND UPDATE job status = failed (one-way)"]
+        F_LaunchFailed>"SEND launch failed"]
         F_202>"SEND 202 Accepted (jobId)"]
     end
 
@@ -70,6 +77,7 @@ flowchart TB
         D_Load["Select labelled instances of jobId; reply instances"]
         D_Progress["Store job progress (no reply)"]
         D_Complete["Set job status = completed; reply ok"]
+        D_Fail["Set job status = failed where status is queued or running (no reply)"]
     end
 
     subgraph Orch["Job Orchestrator"]
@@ -84,19 +92,27 @@ flowchart TB
         direction TB
         R_Accept[/"ACCEPT start(jobId)"/]
         R_Load>"SEND load labelled instances(jobId)"]
-        R_Instances[/"ACCEPT training instances"/]
+        R_Instances[/"ACCEPT training instances | timeout"/]
+        R_LoadOk{"instances received?"}
         R_Fork["fork"]
         R_Epoch{"Another epoch?"}
         R_Train["Train one epoch on labelled instances"]
+        R_EpochOk{"Epoch succeeded?"}
+        R_TrainFailed["Training failed"]
         R_TrainDone["Training finished"]
         R_Progress>"SEND UPDATE job progress (one-way)"]
         R_Running{"Training still running?"}
         R_Join["join"]
+        R_Trained{"Training succeeded?"}
         R_Save>"SEND save fine-tuned model"]
-        R_Version[/"ACCEPT model version"/]
+        R_Version[/"ACCEPT model version | timeout"/]
+        R_SaveOk{"model version received?"}
         R_Complete>"SEND UPDATE job status = completed"]
-        R_Ok[/"ACCEPT ok"/]
+        R_Ok[/"ACCEPT ok | timeout"/]
+        R_OkOk{"ok received?"}
         R_End(("End: job completed"))
+        R_Fail>"SEND UPDATE job status = failed (one-way)"]
+        R_FailEnd(("End: job failed"))
     end
 
     subgraph Registry["Model Registry"]
@@ -119,13 +135,21 @@ flowchart TB
 
     F_Empty -- "yes" --> F_Nothing -. "reply" .-> A_Result
 
-    F_Empty -- "no" --> F_Insert -. "message" .-> D_Insert -. "reply" .-> F_JobId --> F_Launch
-    F_Launch -. "message" .-> O_Accept --> O_Reply -. "reply" .-> F_Accepted --> F_202 -. "reply" .-> A_Result
+    F_Empty -- "no" --> F_Insert -. "message" .-> D_Insert -. "reply" .-> F_JobId --> F_JobOk
+    F_JobOk -- "no (timeout)" --> F_LaunchFailed
+    F_JobOk -- "yes" --> F_Launch
+    F_Launch -. "message" .-> O_Accept --> O_Reply -. "reply" .-> F_Accepted --> F_LaunchOk
+    F_LaunchOk -- "yes" --> F_202 -. "reply" .-> A_Result
+    F_LaunchOk -- "no (timeout)" --> F_MarkFailed --> F_LaunchFailed
+    F_MarkFailed -. "one-way message" .-> D_Fail
+    F_LaunchFailed -. "reply" .-> A_Result
     O_Reply --> O_Start
 
     A_Result --> A_Kind
     A_Kind -- "nothing to train" --> A_409
     A_Kind -- "jobId" --> A_202
+    A_Kind -- "launch failed" --> A_503
+    A_503 -. "reply" .-> I_Resp
     A_409 -. "reply" .-> I_Resp
     A_403 -. "reply" .-> I_Resp
     A_202 -. "reply" .-> I_Resp
@@ -133,12 +157,17 @@ flowchart TB
     I_Status -- "403" --> C_Denied --> C_DeniedEnd
     I_Status -- "409" --> C_Rejected --> C_End
     I_Status -- "202" --> C_Started --> C_StartedEnd
+    I_Status -- "503" --> C_Failed --> C_FailedEnd
 
     O_Start --> O_End
-    O_Start -. "async message" .-> R_Accept --> R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_Fork
+    O_Start -. "async message" .-> R_Accept --> R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_LoadOk
+    R_LoadOk -- "no (timeout)" --> R_Fail
+    R_LoadOk -- "yes" --> R_Fork
 
     R_Fork --> R_Epoch
-    R_Epoch -- "yes" --> R_Train --> R_Epoch
+    R_Epoch -- "yes" --> R_Train --> R_EpochOk
+    R_EpochOk -- "yes" --> R_Epoch
+    R_EpochOk -- "no (error)" --> R_TrainFailed --> R_Join
     R_Epoch -- "no" --> R_TrainDone --> R_Join
     R_Fork --> R_Progress
     R_Progress -. "one-way message" .-> D_Progress
@@ -146,5 +175,12 @@ flowchart TB
     R_Running -- "yes" --> R_Progress
     R_Running -- "no" --> R_Join
 
-    R_Join --> R_Save -. "message" .-> G_Store -. "reply" .-> R_Version --> R_Complete
-    R_Complete -. "message" .-> D_Complete -. "reply" .-> R_Ok --> R_End
+    R_Join --> R_Trained
+    R_Trained -- "no" --> R_Fail
+    R_Trained -- "yes" --> R_Save -. "message" .-> G_Store -. "reply" .-> R_Version --> R_SaveOk
+    R_SaveOk -- "no (timeout)" --> R_Fail
+    R_SaveOk -- "yes" --> R_Complete -. "message" .-> D_Complete -. "reply" .-> R_Ok --> R_OkOk
+    R_OkOk -- "yes" --> R_End
+    R_OkOk -- "no (timeout)" --> R_Fail
+    R_Fail -. "one-way message" .-> D_Fail
+    R_Fail --> R_FailEnd
