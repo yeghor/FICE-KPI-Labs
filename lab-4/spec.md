@@ -37,8 +37,10 @@
    `jobId`. It then sends `launchRunner(jobId)` and receives `accepted`.
 7. The API sends `202 Accepted (jobId)`, and the Client sees "fine-tuning
    started".
-8. The Orchestrator sends an asynchronous `start(jobId)` and ends without
-   waiting.
+8. Right after replying `accepted`, the Orchestrator itself sends an
+   asynchronous `start(jobId)` and ends without waiting. This runs
+   concurrently with the `202` of step 7 reaching the Client; the Client's
+   flow ends after it sees "fine-tuning started".
 9. The Runner loads the labelled instances. A **fork** then runs two branches
    in parallel: training epochs, and one-way progress updates. The **join**
    waits for both branches to finish.
@@ -58,10 +60,10 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 | 3 | `startFineTuning(orgId)` | API Gateway → Fine-tuning Service | request/reply | The API waits for the service result. |
 | 4 | `findReviewed(orgId)` / reviewed records | Fine-tuning Service ↔ EVALUATION_METRICS_RECORDS | request/reply | After the reply, the record loop starts. |
 | 5 | `INSERT` job / `jobId` | Fine-tuning Service ↔ Database | request/reply | After `jobId` arrives, the job is launched. |
-| 6 | `launchRunner(jobId)` / `accepted` | Fine-tuning Service ↔ Job Orchestrator | request/reply | `accepted` leads to `202`. |
+| 6 | `launchRunner(jobId)` / `accepted` | Fine-tuning Service ↔ Job Orchestrator | request/reply | `accepted` leads to `202`; after sending it, the Orchestrator sends message 9. |
 | 7 | nothing to train / `202 Accepted (jobId)` | Fine-tuning Service → API Gateway | reply | The API maps it to `409` or `202`. |
 | 8 | `403 Forbidden` / `409 Conflict` / `202 Accepted (jobId)` | API Gateway → Interface | reply | The Interface shows the result to the Client. |
-| 9 | `start(jobId)` | Job Orchestrator → Training Runner | async | The Orchestrator ends without waiting, and the Runner starts. |
+| 9 | `start(jobId)` | Job Orchestrator → Training Runner | async | Sent by the Orchestrator after its `accepted` reply (its own control flow, not triggered by the Client). The Orchestrator ends without waiting, and the Runner starts. |
 | 10 | load labelled instances / instances | Training Runner ↔ Database | request/reply | After the reply, the fork starts. |
 | 11 | `UPDATE job progress` | Training Runner → Database | one-way | No reply: the progress loop continues. |
 | 12 | save fine-tuned model / model version | Training Runner ↔ Model Registry | request/reply | After the version arrives, the job is completed. |
@@ -76,7 +78,7 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 | Metric value? | Fine-tuning Service | `TP`/`FN` → `fight`; `TN`/`FP` → `no-fight`; `NULL` → skip; each outcome returns to the loop |
 | Labelled dataset empty? | Fine-tuning Service | yes → nothing to train (`409`); no → `INSERT` job |
 | Result? | API Gateway | nothing to train → `409 Conflict`; `jobId` → `202 Accepted` |
-| Status? | Interface | `403` → "access denied", then end; `409` → "no eligible instances", then end; `202` → "fine-tuning started", then async start |
+| Status? | Interface | `403` → "access denied", then end; `409` → "no eligible instances", then end; `202` → "fine-tuning started", then the Client's flow ends |
 | Another epoch? | Training Runner | yes → train one epoch; no → training finished → join |
 | Training still running? | Training Runner | yes → next progress update; no → join |
 

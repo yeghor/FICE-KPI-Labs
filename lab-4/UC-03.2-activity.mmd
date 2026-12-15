@@ -5,6 +5,7 @@ flowchart TB
         Start(("Start"))
         C_Send>"SEND request fine-tuning"]
         C_Started["Show 'fine-tuning started (jobId)'"]
+        C_StartedEnd(("Client flow end"))
         C_Rejected["Show 'no eligible instances'"]
         C_End(("End: rejected"))
         C_Denied["Show 'access denied'"]
@@ -120,6 +121,7 @@ flowchart TB
 
     F_Empty -- "no" --> F_Insert -. "message" .-> D_Insert -. "reply" .-> F_JobId --> F_Launch
     F_Launch -. "message" .-> O_Accept --> O_Reply -. "reply" .-> F_Accepted --> F_202 -. "reply" .-> A_Result
+    O_Reply --> O_Start
 
     A_Result --> A_Kind
     A_Kind -- "nothing to train" --> A_409
@@ -130,7 +132,7 @@ flowchart TB
     I_Resp --> I_Status
     I_Status -- "403" --> C_Denied --> C_DeniedEnd
     I_Status -- "409" --> C_Rejected --> C_End
-    I_Status -- "202" --> C_Started --> O_Start
+    I_Status -- "202" --> C_Started --> C_StartedEnd
 
     O_Start --> O_End
     O_Start -. "async message" .-> R_Accept --> R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_Fork
