@@ -1,17 +1,44 @@
-# Lab 4 — UC-03.2 Activity Specification and Audit
-
-## Selected form
-
-This lab models **UC-03.2, “Fine-tune from reviewed evaluation metrics,”** from
-Lab 2 / Lab 3. It uses a Mermaid **activity diagram** in
-[UC-03.2-activity.mmd](./UC-03.2-activity.mmd).
-
-An activity diagram fits this use case because it is a workflow across several
-roles, with data-dependent decisions, a rejection path, an asynchronous job
-launch, and parallel training work that must join before model saving.
-A state machine would emphasize job states rather than the cross-role process.
+# Lab 4 — UC-03.2 Fine-tuning Process
 
 ## Process
+
+**Start:** a model reviewer requests fine-tuning.
+**End:** either the training job is
+`completed`, or the request is rejected with `409`
+
+## Roles
+
+| Role (swimlane) | Responsibility |
+|---|---|
+| Client (Model reviewer) | Requests fine-tuning and sees the result. |
+| Interface | Sends `POST /fine-tuning` and shows the response. |
+| API Gateway | Routes the request and maps the result to `202` or `409`. |
+| Fine-tuning Service | Selects reviewed records, labels them, creates and launches the job. |
+| EVALUATION_METRICS_RECORDS | Returns the organization's reviewed records. |
+| Database | Stores the job, dataset, progress and status. |
+| Job Orchestrator | Accepts the launch and starts the Training Runner. |
+| Training Runner | Trains, reports progress, saves the model and completes the job. |
+| Model Registry | Stores the model and returns its version. |
+
+## Steps
+
+1. The Client requests fine-tuning. The Interface sends `POST /fine-tuning`, and
+   the API calls `startFineTuning(orgId)`.
+2. The Service sends `findReviewed(orgId)` and receives the reviewed records.
+3. For each record: `TP`/`FN` → `fight`, `TN`/`FP` → `no-fight`, `NULL` → skip.
+4. If the labelled dataset is empty, the Service returns "nothing to train". The
+   API sends `409 Conflict`, and the Client sees "no eligible instances".
+5. Otherwise, the Service inserts a queued job with its dataset and receives
+   `jobId`. It then sends `launchRunner(jobId)` and receives `accepted`.
+6. The API sends `202 Accepted (jobId)`, and the Client sees "fine-tuning
+   started".
+7. The Orchestrator sends an asynchronous `start(jobId)` and ends without
+   waiting.
+8. The Runner loads the labelled instances. A **fork** then runs two branches
+   in parallel: training epochs, and one-way progress updates. The **join**
+   waits for both branches to finish.
+9. The Runner saves the model and receives a version. It then sets the job
+   status to `completed` and receives `ok`.
 
 | Step | Role | Action and outcome |
 |---|---|---|
@@ -113,3 +140,12 @@ The activity includes the selection messages and success/rejection outcomes
 from UC-03.2 and Sequence. Internal label mapping, epoch iteration, and
 parallel progress are activity details, not additional external sequence
 messages.
+
+## Chosen form and rationale
+
+The process will be modelled as a **Mermaid activity diagram**:
+
+- It has nine participants. Swimlanes show who performs each step.
+- It has a record loop, three-way branching, and the parallel branches of
+  training and progress reporting. These are suitable activity concepts:
+  decision/merge and fork/join
