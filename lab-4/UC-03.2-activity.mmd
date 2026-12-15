@@ -1,5 +1,7 @@
 %% UC-03.2 Fine-tuning Process: UML activity diagram (Mermaid flowchart with swimlanes)
 flowchart TB
+    classDef bar fill:#000,stroke:#000,color:#000
+
     subgraph Client["Client (Model reviewer)"]
         direction TB
         Start(("Start"))
@@ -17,21 +19,21 @@ flowchart TB
 
     subgraph Interface["Interface"]
         direction TB
-        I_Accept[/"ACCEPT request fine-tuning"/]
+        I_Accept>"ACCEPT request fine-tuning"]
         I_Post>"SEND POST /fine-tuning"]
-        I_Resp[/"ACCEPT HTTP response"/]
+        I_Resp>"ACCEPT HTTP response"]
         I_Status{"Status?"}
     end
 
     subgraph API["API Gateway"]
         direction TB
-        A_Accept[/"ACCEPT POST /fine-tuning"/]
+        A_Accept>"ACCEPT POST /fine-tuning"]
         A_Authorize>"SEND authorize(user, organization)"]
-        A_Decision[/"ACCEPT allow(orgId) | deny"/]
+        A_Decision>"ACCEPT allow(orgId) | deny"]
         A_Allowed{"Authorized?"}
         A_403>"SEND 403 Forbidden"]
         A_Call>"SEND startFineTuning(orgId)"]
-        A_Result[/"ACCEPT service result"/]
+        A_Result>"ACCEPT service result"]
         A_Kind{"Result?"}
         A_202>"SEND 202 Accepted (jobId)"]
         A_409>"SEND 409 Conflict"]
@@ -45,9 +47,9 @@ flowchart TB
 
     subgraph FT["Fine-tuning Service"]
         direction TB
-        F_Accept[/"ACCEPT startFineTuning(orgId)"/]
+        F_Accept>"ACCEPT startFineTuning(orgId)"]
         F_Find>"SEND findReviewed(orgId)"]
-        F_Records[/"ACCEPT reviewed records"/]
+        F_Records>"ACCEPT reviewed records"]
         F_Next{"Another reviewed record?"}
         F_Metric{"Metric value?"}
         F_Fight["label = fight; add to dataset"]
@@ -56,10 +58,10 @@ flowchart TB
         F_Empty{"Labelled dataset empty?"}
         F_Nothing>"SEND nothing to train"]
         F_Insert>"SEND INSERT job (queued, dataset)"]
-        F_JobId[/"ACCEPT jobId | timeout"/]
+        F_JobId>"ACCEPT jobId | timeout"]
         F_JobOk{"jobId received?"}
         F_Launch>"SEND launchRunner(jobId)"]
-        F_Accepted[/"ACCEPT accepted | timeout"/]
+        F_Accepted>"ACCEPT accepted | timeout"]
         F_LaunchOk{"accepted received?"}
         F_MarkFailed>"SEND UPDATE job status = failed (one-way)"]
         F_LaunchFailed>"SEND launch failed"]
@@ -82,19 +84,25 @@ flowchart TB
 
     subgraph Orch["Job Orchestrator"]
         direction TB
-        O_Accept[/"ACCEPT launchRunner(jobId)"/]
+        O_Accept>"ACCEPT launchRunner(jobId)"]
+        O_Fork[" "]:::bar
         O_Reply>"SEND accepted"]
+        O_ReplyEnd(("flow end"))
         O_Start>"SEND start(jobId) (async, no wait)"]
+        O_Ack>"ACCEPT runner started | timeout"]
+        O_AckOk{"runner started received?"}
+        O_MarkFailed>"SEND UPDATE job status = failed (one-way)"]
         O_End(("Orchestrator flow end"))
     end
 
     subgraph Runner["Training Runner"]
         direction TB
-        R_Accept[/"ACCEPT start(jobId)"/]
+        R_Accept>"ACCEPT start(jobId)"]
+        R_Started>"SEND runner started"]
         R_Load>"SEND load labelled instances(jobId)"]
-        R_Instances[/"ACCEPT training instances | timeout"/]
+        R_Instances>"ACCEPT training instances | timeout"]
         R_LoadOk{"instances received?"}
-        R_Fork["fork"]
+        R_Fork[" "]:::bar
         R_Epoch{"Another epoch?"}
         R_Train["Train one epoch on labelled instances"]
         R_EpochOk{"Epoch succeeded?"}
@@ -102,13 +110,13 @@ flowchart TB
         R_TrainDone["Training finished"]
         R_Progress>"SEND UPDATE job progress (one-way)"]
         R_Running{"Training still running?"}
-        R_Join["join"]
+        R_Join[" "]:::bar
         R_Trained{"Training succeeded?"}
         R_Save>"SEND save fine-tuned model"]
-        R_Version[/"ACCEPT model version | timeout"/]
+        R_Version>"ACCEPT model version | timeout"]
         R_SaveOk{"model version received?"}
         R_Complete>"SEND UPDATE job status = completed"]
-        R_Ok[/"ACCEPT ok | timeout"/]
+        R_Ok>"ACCEPT ok | timeout"]
         R_OkOk{"ok received?"}
         R_End(("End: job completed"))
         R_Fail>"SEND UPDATE job status = failed (one-way)"]
@@ -138,12 +146,14 @@ flowchart TB
     F_Empty -- "no" --> F_Insert -. "message" .-> D_Insert -. "reply" .-> F_JobId --> F_JobOk
     F_JobOk -- "no (timeout)" --> F_LaunchFailed
     F_JobOk -- "yes" --> F_Launch
-    F_Launch -. "message" .-> O_Accept --> O_Reply -. "reply" .-> F_Accepted --> F_LaunchOk
+    F_Launch -. "message" .-> O_Accept --> O_Fork
+    O_Fork --> O_Reply --> O_ReplyEnd
+    O_Fork --> O_Start
+    O_Reply -. "reply" .-> F_Accepted --> F_LaunchOk
     F_LaunchOk -- "yes" --> F_202 -. "reply" .-> A_Result
     F_LaunchOk -- "no (timeout)" --> F_MarkFailed --> F_LaunchFailed
     F_MarkFailed -. "one-way message" .-> D_Fail
     F_LaunchFailed -. "reply" .-> A_Result
-    O_Reply --> O_Start
 
     A_Result --> A_Kind
     A_Kind -- "nothing to train" --> A_409
@@ -159,8 +169,13 @@ flowchart TB
     I_Status -- "202" --> C_Started --> C_StartedEnd
     I_Status -- "503" --> C_Failed --> C_FailedEnd
 
-    O_Start --> O_End
-    O_Start -. "async message" .-> R_Accept --> R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_LoadOk
+    O_Start --> O_Ack --> O_AckOk
+    O_AckOk -- "yes" --> O_End
+    O_AckOk -- "no (timeout)" --> O_MarkFailed --> O_End
+    O_MarkFailed -. "one-way message" .-> D_Fail
+    O_Start -. "async message" .-> R_Accept --> R_Started --> R_Load
+    R_Started -. "message" .-> O_Ack
+    R_Load -. "message" .-> D_Load -. "reply" .-> R_Instances --> R_LoadOk
     R_LoadOk -- "no (timeout)" --> R_Fail
     R_LoadOk -- "yes" --> R_Fork
 

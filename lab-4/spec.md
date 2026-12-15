@@ -18,7 +18,7 @@ is rejected with `403` (not authorized), `409` (nothing to train) or `503`
 | Fine-tuning Service | Selects reviewed records, labels them, creates and launches the job. |
 | EVALUATION_METRICS_RECORDS | Returns the organization's reviewed records. |
 | Database | Stores the job, dataset, progress and status (`queued`, `running`, `completed`, `failed`). |
-| Job Orchestrator | Accepts the launch and starts the Training Runner. |
+| Job Orchestrator | Accepts the launch, starts the Training Runner and checks that it started. |
 | Training Runner | Trains, reports progress, saves the model and completes the job. |
 | Model Registry | Stores the model and returns its version. |
 
@@ -42,11 +42,14 @@ is rejected with `403` (not authorized), `409` (nothing to train) or `503`
    not start".
 7. The API sends `202 Accepted (jobId)`, and the Client sees "fine-tuning
    started".
-8. Right after replying `accepted`, the Orchestrator itself sends an
-   asynchronous `start(jobId)` and ends without waiting. This runs
-   concurrently with the `202` of step 7 reaching the Client; the Client's
-   flow ends after it sees "fine-tuning started".
-9. The Runner loads the labelled instances. A **fork** then runs two branches
+8. After accepting `launchRunner(jobId)`, the Orchestrator **forks**. One branch
+   replies `accepted`. The other sends an asynchronous `start(jobId)`, which
+   does not wait for the Client's `202`. The Runner answers with
+   `runner started`. If that does not arrive before the timeout, the
+   Orchestrator marks the job `failed` (one-way), so the job does not stay
+   `queued` forever. The Client's flow ends after it sees "fine-tuning
+   started".
+9. The Runner sends `runner started`, then loads the labelled instances. A **fork** then runs two branches
    in parallel: training epochs, and one-way progress updates. The **join**
    waits for both branches to finish. If an epoch fails, the training branch
    ends as "training failed"; the progress branch sees that training is no
@@ -62,7 +65,8 @@ is rejected with `403` (not authorized), `409` (nothing to train) or `503`
 ## Messages
 
 On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
-(accept event), joined by a dashed arrow.
+(accept event), both drawn as `>…]` and joined by a dashed arrow. A fork or
+join is a black bar.
 
 | # | Message | Sender → Receiver | Type | What happens next |
 |---|---|---|---|---|
@@ -72,15 +76,16 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 | 3 | `startFineTuning(orgId)` | API Gateway → Fine-tuning Service | request/reply | The API waits for the service result. |
 | 4 | `findReviewed(orgId)` / reviewed records | Fine-tuning Service ↔ EVALUATION_METRICS_RECORDS | request/reply | After the reply, the record loop starts. |
 | 5 | `INSERT` job / `jobId` | Fine-tuning Service ↔ Database | request/reply | After `jobId` arrives, the job is launched. No reply before the timeout → "launch failed". |
-| 6 | `launchRunner(jobId)` / `accepted` | Fine-tuning Service ↔ Job Orchestrator | request/reply | `accepted` leads to `202`; after sending it, the Orchestrator sends message 9. No reply before the timeout → message 14, then "launch failed". |
+| 6 | `launchRunner(jobId)` / `accepted` | Fine-tuning Service ↔ Job Orchestrator | request/reply | `accepted` leads to `202`; in parallel (fork), the Orchestrator sends message 9. No reply before the timeout → message 14, then "launch failed". |
 | 7 | nothing to train / launch failed / `202 Accepted (jobId)` | Fine-tuning Service → API Gateway | reply | The API maps it to `409`, `503` or `202`. |
 | 8 | `403 Forbidden` / `409 Conflict` / `503 Service Unavailable` / `202 Accepted (jobId)` | API Gateway → Interface | reply | The Interface shows the result to the Client. |
-| 9 | `start(jobId)` | Job Orchestrator → Training Runner | async | Sent by the Orchestrator after its `accepted` reply (its own control flow, not triggered by the Client). The Orchestrator ends without waiting, and the Runner starts. |
+| 9 | `start(jobId)` | Job Orchestrator → Training Runner | async | Sent by the Orchestrator in parallel with its `accepted` reply (fork; not triggered by the Client). The Orchestrator does not block on it; it waits only for message 15, with a timeout. |
 | 10 | load labelled instances / instances | Training Runner ↔ Database | request/reply | After the reply, the fork starts. No reply before the timeout → message 14. |
 | 11 | `UPDATE job progress` | Training Runner → Database | one-way | No reply: the progress loop continues. |
 | 12 | save fine-tuned model / model version | Training Runner ↔ Model Registry | request/reply | After the version arrives, the job is completed. No reply before the timeout → message 14. |
 | 13 | `UPDATE job status = completed` / `ok` | Training Runner ↔ Database | request/reply | After `ok`, the process ends. No reply before the timeout → message 14. |
-| 14 | `UPDATE job status = failed` | Fine-tuning Service or Training Runner → Database | one-way | No reply. The sender ends ("launch failed" or "job failed"). Applied only while the status is `queued` or `running`. |
+| 14 | `UPDATE job status = failed` | Fine-tuning Service, Job Orchestrator or Training Runner → Database | one-way | No reply. The sender ends ("launch failed", Orchestrator flow end or "job failed"). Applied only while the status is `queued` or `running`. |
+| 15 | `runner started` | Training Runner → Job Orchestrator | one-way | The Runner goes on to load instances. No message before the timeout → the Orchestrator sends message 14. |
 
 ## Branches
 
@@ -101,6 +106,7 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 | Training succeeded? | Training Runner | yes → save the model; no → job failed |
 | model version received? | Training Runner | yes → set `completed`; no (timeout) → job failed |
 | ok received? | Training Runner | yes → end: job completed; no (timeout) → job failed |
+| runner started received? | Job Orchestrator | yes → flow end; no (timeout) → mark job `failed` → flow end |
 
 ## Chosen form and rationale
 
