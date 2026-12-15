@@ -7,6 +7,8 @@ flowchart TB
         C_Started["Show 'fine-tuning started (jobId)'"]
         C_Rejected["Show 'no eligible instances'"]
         C_End(("End: rejected"))
+        C_Denied["Show 'access denied'"]
+        C_DeniedEnd(("End: access denied"))
     end
 
 
@@ -21,11 +23,20 @@ flowchart TB
     subgraph API["API Gateway"]
         direction TB
         A_Accept[/"ACCEPT POST /fine-tuning"/]
+        A_Authorize>"SEND authorize(user, organization)"]
+        A_Decision[/"ACCEPT allow(orgId) | deny"/]
+        A_Allowed{"Authorized?"}
+        A_403>"SEND 403 Forbidden"]
         A_Call>"SEND startFineTuning(orgId)"]
         A_Result[/"ACCEPT service result"/]
         A_Kind{"Result?"}
         A_202>"SEND 202 Accepted (jobId)"]
         A_409>"SEND 409 Conflict"]
+    end
+
+    subgraph Auth["Auth Service"]
+        direction TB
+        U_Check["Check user is an authorized model reviewer in the organization; reply allow(orgId) or deny"]
     end
 
     subgraph FT["Fine-tuning Service"]
@@ -93,7 +104,10 @@ flowchart TB
     end
 
 
-    Start --> C_Send -. "message" .-> I_Accept --> I_Post -. "message" .-> A_Accept --> A_Call
+    Start --> C_Send -. "message" .-> I_Accept --> I_Post -. "message" .-> A_Accept --> A_Authorize
+    A_Authorize -. "message" .-> U_Check -. "reply" .-> A_Decision --> A_Allowed
+    A_Allowed -- "deny" --> A_403
+    A_Allowed -- "allow" --> A_Call
     A_Call -. "message" .-> F_Accept --> F_Find -. "message" .-> M_Find -. "reply" .-> F_Records --> F_Next
 
     F_Next -- "yes" --> F_Metric
@@ -111,8 +125,10 @@ flowchart TB
     A_Kind -- "nothing to train" --> A_409
     A_Kind -- "jobId" --> A_202
     A_409 -. "reply" .-> I_Resp
+    A_403 -. "reply" .-> I_Resp
     A_202 -. "reply" .-> I_Resp
     I_Resp --> I_Status
+    I_Status -- "403" --> C_Denied --> C_DeniedEnd
     I_Status -- "409" --> C_Rejected --> C_End
     I_Status -- "202" --> C_Started --> O_Start
 

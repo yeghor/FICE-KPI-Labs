@@ -4,7 +4,8 @@
 
 **Start:** a model reviewer requests fine-tuning.
 **End:** either the training job is
-`completed`, or the request is rejected with `409`
+`completed`, or the request is rejected with `403` (not authorized) or `409`
+(nothing to train)
 
 ## Roles
 
@@ -12,7 +13,8 @@
 |---|---|
 | Client (Model reviewer) | Requests fine-tuning and sees the result. |
 | Interface | Sends `POST /fine-tuning` and shows the response. |
-| API Gateway | Routes the request and maps the result to `202` or `409`. |
+| API Gateway | Authorizes the request, routes it, and maps the result to `202`, `403` or `409`. |
+| Auth Service | Checks that the user is an authorized model reviewer in the organization and returns its `orgId`. |
 | Fine-tuning Service | Selects reviewed records, labels them, creates and launches the job. |
 | EVALUATION_METRICS_RECORDS | Returns the organization's reviewed records. |
 | Database | Stores the job, dataset, progress and status. |
@@ -22,23 +24,26 @@
 
 ## Steps
 
-1. The Client requests fine-tuning. The Interface sends `POST /fine-tuning`, and
-   the API calls `startFineTuning(orgId)`.
-2. The Service sends `findReviewed(orgId)` and receives the reviewed records.
-3. For each record: `TP`/`FN` → `fight`, `TN`/`FP` → `no-fight`, `NULL` → skip.
-4. If the labelled dataset is empty, the Service returns "nothing to train". The
+1. The Client requests fine-tuning. The Interface sends `POST /fine-tuning`.
+2. The API sends `authorize(user, organization)` to the Auth Service. On `deny`
+   it sends `403 Forbidden`, and the Client sees "access denied". On
+   `allow(orgId)` it calls `startFineTuning(orgId)` with the `orgId` from the
+   Auth Service.
+3. The Service sends `findReviewed(orgId)` and receives the reviewed records.
+4. For each record: `TP`/`FN` → `fight`, `TN`/`FP` → `no-fight`, `NULL` → skip.
+5. If the labelled dataset is empty, the Service returns "nothing to train". The
    API sends `409 Conflict`, and the Client sees "no eligible instances".
-5. Otherwise, the Service inserts a queued job with its dataset and receives
+6. Otherwise, the Service inserts a queued job with its dataset and receives
    `jobId`. It then sends `launchRunner(jobId)` and receives `accepted`.
-6. The API sends `202 Accepted (jobId)`, and the Client sees "fine-tuning
+7. The API sends `202 Accepted (jobId)`, and the Client sees "fine-tuning
    started".
-7. The Orchestrator sends an asynchronous `start(jobId)` and ends without
+8. The Orchestrator sends an asynchronous `start(jobId)` and ends without
    waiting.
-8. The Runner loads the labelled instances. A **fork** then runs two branches
+9. The Runner loads the labelled instances. A **fork** then runs two branches
    in parallel: training epochs, and one-way progress updates. The **join**
    waits for both branches to finish.
-9. The Runner saves the model and receives a version. It then sets the job
-   status to `completed` and receives `ok`.
+10. The Runner saves the model and receives a version. It then sets the job
+    status to `completed` and receives `ok`.
 
 ## Messages
 
@@ -48,13 +53,14 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 | # | Message | Sender → Receiver | Type | What happens next |
 |---|---|---|---|---|
 | 1 | request fine-tuning | Client → Interface | request | The Interface sends `POST /fine-tuning`. |
-| 2 | `POST /fine-tuning` | Interface → API Gateway | request/reply | The Interface waits for `202` or `409`. |
+| 2 | `POST /fine-tuning` | Interface → API Gateway | request/reply | The Interface waits for `202`, `403` or `409`. |
+| 2a | `authorize(user, organization)` / `allow(orgId)` \| `deny` | API Gateway ↔ Auth Service | request/reply | `deny` leads to `403`; `allow(orgId)` gives the `orgId` for message 3. |
 | 3 | `startFineTuning(orgId)` | API Gateway → Fine-tuning Service | request/reply | The API waits for the service result. |
 | 4 | `findReviewed(orgId)` / reviewed records | Fine-tuning Service ↔ EVALUATION_METRICS_RECORDS | request/reply | After the reply, the record loop starts. |
 | 5 | `INSERT` job / `jobId` | Fine-tuning Service ↔ Database | request/reply | After `jobId` arrives, the job is launched. |
 | 6 | `launchRunner(jobId)` / `accepted` | Fine-tuning Service ↔ Job Orchestrator | request/reply | `accepted` leads to `202`. |
 | 7 | nothing to train / `202 Accepted (jobId)` | Fine-tuning Service → API Gateway | reply | The API maps it to `409` or `202`. |
-| 8 | `409 Conflict` / `202 Accepted (jobId)` | API Gateway → Interface | reply | The Interface shows the result to the Client. |
+| 8 | `403 Forbidden` / `409 Conflict` / `202 Accepted (jobId)` | API Gateway → Interface | reply | The Interface shows the result to the Client. |
 | 9 | `start(jobId)` | Job Orchestrator → Training Runner | async | The Orchestrator ends without waiting, and the Runner starts. |
 | 10 | load labelled instances / instances | Training Runner ↔ Database | request/reply | After the reply, the fork starts. |
 | 11 | `UPDATE job progress` | Training Runner → Database | one-way | No reply: the progress loop continues. |
@@ -65,11 +71,12 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 
 | Decision | Lane | Outcomes |
 |---|---|---|
+| Authorized? | API Gateway | `allow(orgId)` → `startFineTuning(orgId)`; `deny` → `403 Forbidden` |
 | Another reviewed record? | Fine-tuning Service | yes → check the metric; no → check the dataset |
 | Metric value? | Fine-tuning Service | `TP`/`FN` → `fight`; `TN`/`FP` → `no-fight`; `NULL` → skip; each outcome returns to the loop |
 | Labelled dataset empty? | Fine-tuning Service | yes → nothing to train (`409`); no → `INSERT` job |
 | Result? | API Gateway | nothing to train → `409 Conflict`; `jobId` → `202 Accepted` |
-| Status? | Interface | `409` → "no eligible instances", then end; `202` → "fine-tuning started", then async start |
+| Status? | Interface | `403` → "access denied", then end; `409` → "no eligible instances", then end; `202` → "fine-tuning started", then async start |
 | Another epoch? | Training Runner | yes → train one epoch; no → training finished → join |
 | Training still running? | Training Runner | yes → next progress update; no → join |
 
@@ -77,7 +84,7 @@ On the diagram, a message is a `SEND` node (send signal) and an `ACCEPT` node
 
 The process will be modelled as a **Mermaid activity diagram**:
 
-- It has nine participants. Swimlanes show who performs each step.
+- It has ten participants. Swimlanes show who performs each step.
 - It has a record loop, three-way branching, and the parallel branches of
   training and progress reporting. These are suitable activity concepts:
   decision/merge and fork/join
