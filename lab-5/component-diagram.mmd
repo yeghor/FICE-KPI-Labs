@@ -1,0 +1,245 @@
+%% Component diagram
+flowchart LR
+    subgraph Actors["Actors"]
+        direction TB
+        A1["Incident analyst"]
+        A2["Model reviewer"]
+        A3["Stream manager"]
+    end
+
+    subgraph Platform["system Fight Detection Platform"]
+        direction LR
+
+        subgraph UI["UI"]
+            direction TB
+            C01["UI<br/>C01 Web UI"]
+            C02["UI<br/>C02 CLI"]
+        end
+
+        subgraph APIL["API"]
+            direction TB
+            C03["API<br/>C03 API Gateway"]
+            iRestApi((IRestApi))
+        end
+
+        subgraph SVC["Services"]
+            direction TB
+            C04["service<br/>C04 Auth Service"]
+            iAuthN((IAuthN))
+            iAccessPolicy((IAccessPolicy))
+
+            C05["service<br/>C05 Stream Service"]
+            iStreamMgmt((IStreamMgmt))
+
+            C06["service<br/>C06 Stream Health Monitor"]
+
+            C07["service<br/>C07 Incident Service"]
+            iIncidentQuery((IIncidentQuery))
+
+            C08["service<br/>C08 Report Renderer"]
+            iReportRender((IReportRender))
+
+            C09["service<br/>C09 Notification Service"]
+
+            C10["service<br/>C10 Metrics Service"]
+            iMetricsRecording((IMetricsRecording))
+
+            C11["service<br/>C11 Fine-tuning Service"]
+            iFineTuning((IFineTuning))
+        end
+
+        subgraph WRK["Detection & training workers"]
+            direction TB
+            C12["worker<br/>C12 Frame Ingestor"]
+
+            C13["worker<br/>C13 Data-stream Runner"]
+            iRunnerControl((IRunnerControl))
+
+            C14["worker<br/>C14 Queue Watchdog"]
+            iHeartbeat((IHeartbeat))
+            iHealthProbe((IHealthProbe))
+
+            C15["worker<br/>C15 Training Runner"]
+            iTrainingRun((ITrainingRun))
+
+            C16["worker<br/>C16 Model Registry"]
+            iModelArtifacts((IModelArtifacts))
+        end
+
+        subgraph MSG["Messaging"]
+            direction TB
+            C17["messaging<br/>C17 Message Queue"]
+            iFrameQueue((IFrameQueue))
+
+            C18["messaging<br/>C18 Event Bus"]
+            iEventBus((IEventBus))
+        end
+
+        subgraph REPO["Repositories"]
+            direction TB
+            C19["repository<br/>C19 User Repository"]
+            iUserRepo((IUserRepo))
+
+            C20["repository<br/>C20 Stream Repository"]
+            iStreamRepo((IStreamRepo))
+
+            C21["repository<br/>C21 Incident Repository"]
+            iIncidentRepo((IIncidentRepo))
+
+            C22["repository<br/>C22 ML Repository"]
+            iMlRepo((IMlRepo))
+
+            C23["repository<br/>C23 Audit Log Repository"]
+            iAuditLog((IAuditLog))
+        end
+
+        subgraph DB["Database"]
+            direction TB
+            C24[("database<br/>C24 Relational Database")]
+            iSql((ISql))
+        end
+    end
+
+    subgraph EXT["External systems"]
+        direction TB
+        IDP["external<br/>Identity Provider (OIDC)"]
+        iOidc((IOidc))
+
+        VS["external<br/>Video Sources (IP cameras, RTSP)"]
+        iVideoSource((IVideoSource))
+
+        NG["external<br/>Notification Gateway (Email / SMS / Push)"]
+        iNotifyDelivery((INotifyDelivery))
+
+        K8S["external<br/>Kubernetes"]
+        iJobOrchestration((IJobOrchestration))
+
+        ARGO["external<br/>ArgoCD"]
+    end
+
+    A1 --> C01
+    A1 --> C02
+    A2 --> C01
+    A2 --> C02
+    A3 --> C01
+    A3 --> C02
+
+    C03 --- iRestApi
+    C04 --- iAuthN
+    C04 --- iAccessPolicy
+    C05 --- iStreamMgmt
+    C07 --- iIncidentQuery
+    C08 --- iReportRender
+    C10 --- iMetricsRecording
+    C11 --- iFineTuning
+    C13 --- iRunnerControl
+    C14 --- iHeartbeat
+    C14 --- iHealthProbe
+    C15 --- iTrainingRun
+    C16 --- iModelArtifacts
+    C17 --- iFrameQueue
+    C18 --- iEventBus
+    C19 --- iUserRepo
+    C20 --- iStreamRepo
+    C21 --- iIncidentRepo
+    C22 --- iMlRepo
+    C23 --- iAuditLog
+    C24 --- iSql
+    IDP --- iOidc
+    VS --- iVideoSource
+    NG --- iNotifyDelivery
+    K8S --- iJobOrchestration
+
+    %% C01, C02 UI
+    C01 -.-> iRestApi
+    C02 -.-> iRestApi
+
+    %% C03 API Gateway
+    C03 -.-> iAuthN
+    C03 -.-> iStreamMgmt
+    C03 -.-> iIncidentQuery
+    C03 -.-> iMetricsRecording
+    C03 -.-> iFineTuning
+
+    %% C04 Auth Service
+    C04 -.-> iOidc
+    C04 -.-> iUserRepo
+    C04 -.-> iAuditLog
+
+    %% C05 Stream Service
+    C05 -.-> iAccessPolicy
+    C05 -.-> iStreamRepo
+    C05 -.-> iVideoSource
+    C05 -.-> iRunnerControl
+
+    %% C06 Stream Health Monitor
+    C06 -.-> iStreamRepo
+    C06 -.-> iVideoSource
+    C06 -.-> iRunnerControl
+    C06 -.-> iEventBus
+
+    %% C07 Incident Service
+    C07 -.-> iAccessPolicy
+    C07 -.-> iIncidentRepo
+    C07 -.-> iStreamRepo
+    C07 -.-> iReportRender
+
+    %% C09 Notification Service
+    C09 -.-> iEventBus
+    C09 -.-> iIncidentRepo
+    C09 -.-> iUserRepo
+    C09 -.-> iNotifyDelivery
+
+    %% C10 Metrics Service
+    C10 -.-> iAccessPolicy
+    C10 -.-> iIncidentRepo
+    C10 -.-> iMlRepo
+    C10 -.-> iEventBus
+
+    %% C11 Fine-tuning Service
+    C11 -.-> iAccessPolicy
+    C11 -.-> iMlRepo
+    C11 -.-> iJobOrchestration
+
+    %% C12 Frame Ingestor
+    C12 -.-> iVideoSource
+    C12 -.-> iFrameQueue
+
+    %% C13 Data-stream Runner
+    C13 -.-> iFrameQueue
+    C13 -.-> iModelArtifacts
+    C13 -.-> iIncidentRepo
+    C13 -.-> iEventBus
+    C13 -.-> iHeartbeat
+
+    %% C14 Queue Watchdog
+    C14 -.-> iRunnerControl
+
+    %% C15 Training Runner
+    C15 -.-> iMlRepo
+    C15 -.-> iModelArtifacts
+
+    %% C19–C23 Repositories
+    C19 -.-> iSql
+    C20 -.-> iSql
+    C21 -.-> iSql
+    C22 -.-> iSql
+    C23 -.-> iSql
+
+    %% Kubernetes uses platform interfaces
+    K8S -.-> iHealthProbe
+    K8S -.-> iTrainingRun
+
+    %% ArgoCD has no runtime interface; it deploys through Kubernetes
+    ARGO -. "deploys via" .-> K8S
+
+    class A1,A2,A3 actor
+    class C01,C02 ui
+    class C03 api
+    class C04,C05,C06,C07,C08,C09,C10,C11 service
+    class C12,C13,C14,C15,C16 worker
+    class C17,C18 messaging
+    class C19,C20,C21,C22,C23 repo
+    class C24 db
+    class IDP,VS,NG,K8S,ARGO external
+    class iRestApi,iAuthN,iAccessPolicy,iStreamMgmt,iIncidentQuery,iReportRender,iMetricsRecording,iFineTuning,iRunnerControl,iHeartbeat,iHealthProbe,iTrainingRun,iModelArtifacts,iFrameQueue,iEventBus,iUserRepo,iStreamRepo,iIncidentRepo,iMlRepo,iAuditLog,iSql,iOidc,iVideoSource,iNotifyDelivery,iJobOrchestration iface
