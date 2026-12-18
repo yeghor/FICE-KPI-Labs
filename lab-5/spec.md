@@ -25,7 +25,7 @@ This document specifies the platform's components, their interfaces, and how the
 |---|---|---|---|---|---|
 | C01 | Web UI | UI | Browser client for all user operations (NFR-05, NFR-06). | — | `IRestApi` |
 | C02 | CLI | UI | Command-line client for the same operations (NFR-06). | — | `IRestApi` |
-| C03 | API Gateway | API | Single REST entry point: authenticates, routes, maps errors (`401/403/409/422`), caps load at 50 users with `503` (NFR-02). | `IRestApi` | `IAuthN`, `IStreamMgmt`, `IIncidentQuery`, `IMetricsRecording`, `IFineTuning` |
+| C03 | API Gateway | API | Single REST entry point: authenticates (services authorize, AD-3), routes, maps errors (`401/403/409/422`), caps load at 50 users with `503` (NFR-02). | `IRestApi` | `IAuthN`, `IStreamMgmt`, `IIncidentQuery`, `IMetricsRecording`, `IFineTuning` |
 | C04 | Auth Service | service | Validates tokens, checks role and organization on every route, logs denials (NFR-03). | `IAuthN`, `IAccessPolicy` | `IOidc`, `IUserRepo`, `IAuditLog` |
 | C05 | Stream Service | service | Registers, updates, activates, and restarts streams. | `IStreamMgmt` | `IAccessPolicy`, `IStreamRepo`, `IVideoSource`, `IRunnerControl` |
 | C06 | Stream Health Monitor | service | Probes active streams; marks dead ones degraded and publishes `stream.degraded`. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
@@ -91,6 +91,8 @@ Lab-2 proposed these, this work takes them:
 - **AD-1 — Latest incidents:** up to 20, newest first (lab-2 REQ-07 overrides lab-3's confidence order).
 - **AD-2 — Analysis period:** start included, end excluded, invalid or missing bounds are rejected. C07 validates on the server. Page size is 50 by default, 100 max (NFR-01).
 - **AD-3 — Authorization everywhere:** every request is authenticated, and every service checks access, including fine-tuning. A denial returns `403` with no data.
+  - C03 only checks the token. Each service checks access through C04, because only the service knows who owns the resource.
+  - This replaces lab-3 UC-02.1 and UC-02.2, where the API Gateway authorizes. It follows lab-3 UC-04.1 instead.
 
 | Route | Permission |
 |---|---|
@@ -105,7 +107,7 @@ Lab-2 proposed these, this work takes them:
 | Component | Requirements | Earlier labs |
 |---|---|---|
 | C01–C03 UI, API Gateway | NFR-02, 03, 05, 06 | lab-3/lab-4 interface and gateway |
-| C04 Auth Service | NFR-03 | lab-3 UC-04.1 |
+| C04 Auth Service | NFR-03 | lab-3 UC-04.1 (AD-3) |
 | C05–C06, C25 Stream Service, Health Monitor, Recovery Worker | REQ-02 | lab-3 UC-01.2 |
 | C07–C08 Incident Service, Report Renderer | REQ-03, 07, 08, 09, NFR-01 | lab-3 UC-02.x |
 | C09 Notification Service | REQ-02 (degraded alert) | lab-1, lab-3 UC-01.2 |
