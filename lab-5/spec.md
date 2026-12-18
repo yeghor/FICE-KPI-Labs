@@ -101,6 +101,7 @@ Lab-2 proposed these, this work takes them:
 | Evaluation metrics, fine-tuning | `can_review_model` |
 
 - **AD-4 — Async messaging:** events go through C18 so detection never waits on notifications; frames go through C17 so work can be requeued on shutdown (NFR-04).
+- **AD-5 — Notifications:** C09 records an alert per incident and sends it to each recipient by `latency_priority`; no priority means highest (lab-1). C09 only decides who and when; delivery is done by the external Notification Gateway, which lab-2 keeps out of scope.
 
 ## 7. Traceability
 
@@ -110,7 +111,7 @@ Lab-2 proposed these, this work takes them:
 | C04 Auth Service | NFR-03 | lab-3 UC-04.1 (AD-3) |
 | C05–C06, C25 Stream Service, Health Monitor, Recovery Worker | REQ-02 | lab-3 UC-01.2 |
 | C07–C08 Incident Service, Report Renderer | REQ-03, 07, 08, 09, NFR-01 | lab-3 UC-02.x |
-| C09 Notification Service | REQ-02 (degraded alert) | lab-1, lab-3 UC-01.2 |
+| C09 Notification Service | REQ-02 (degraded alert), AD-5 | lab-1, lab-3 UC-01.2 |
 | C10 Metrics Service | REQ-04 | lab-3 UC-03.1 |
 | C11, C15, C16 Fine-tuning, Training, Registry | REQ-05 | lab-3 UC-03.2, lab-4 |
 | C12–C14, C17 Detection runtime, Message Queue | REQ-02, NFR-04 | lab-3 UC-01.1 |
