@@ -31,7 +31,7 @@ This document specifies the platform's components, their interfaces, and how the
 | C06 | Stream Health Monitor | service | Probes active streams; marks dead ones degraded and publishes `stream.degraded`. | — | `IStreamRepo`, `IVideoSource`, `IRunnerControl`, `IEventBus` |
 | C07 | Incident Service | service | Latest incidents and period analysis with validation and paging (AD-1, AD-2). | `IIncidentQuery` | `IAccessPolicy`, `IIncidentRepo`, `IStreamRepo`, `IReportRender` |
 | C08 | Report Renderer | service | Builds the report's charts and table. | `IReportRender` | — |
-| C09 | Notification Service | service | On `incident.detected`, records alerts and sends them by priority (AD-5). | — | `IEventBus`, `IIncidentRepo`, `IUserRepo`, `INotifyDelivery` |
+| C09 | Notification Service | service | On `incident.detected`, records alerts and sends them by priority (AD-5). On `stream.degraded`, notifies the stream's organization users who have `can_manage_streams` (lab-3 UC-01.2). | — | `IEventBus`, `IIncidentRepo`, `IUserRepo`, `INotifyDelivery` |
 | C10 | Metrics Servic | service | Validates and stores evaluation metrics; publishes `metrics.recorded`. | `IMetricsRecording` | `IAccessPolicy`, `IIncidentRepo`, `IMlRepo`, `IEventBus` |
 | C11 | Fine-tuning Service | service | Builds the labeled set (`TP/FN` → fight, `TN/FP` → no-fight); `409` if empty, else queues a job and returns `202`. | `IFineTuning` | `IAccessPolicy`, `IMlRepo`, `IJobOrchestration` |
 | C12 | Frame Ingestor | worker | Pulls frames from video sources into per-stream queues. | — | `IVideoSource`, `IFrameQueue` |
@@ -40,13 +40,14 @@ This document specifies the platform's components, their interfaces, and how the
 | C15 | Training Runner | worker | Trains on the job's data, reports progress, saves the model. | `ITrainingRun` | `IMlRepo`, `IModelArtifacts` |
 | C16 | Model Registry | worker | Stores model versions and serves the current one. | `IModelArtifacts` | — |
 | C17 | Message Queue | messaging | Per-stream frame queues with ack/nack and requeue. | `IFrameQueue` | — |
-| C18 | Event Bus | messaging | Domain events: `incident.detected`, `stream.degraded`, `metrics.recorded`. | `IEventBus` | — |
+| C18 | Event Bus | messaging | Domain events: `incident.detected` (→ C09), `stream.degraded` (→ C09, C25), `metrics.recorded`. Events carry `streamId` and `organizationId`. | `IEventBus` | — |
 | C19 | User Repository | repository | `USERS`, `ROLES`, `ORGANIZATIONS` | `IUserRepo` | `ISql` |
 | C20 | Stream Repository | repository | `VIDEO_STREAMS`, `LOCATIONS` | `IStreamRepo` | `ISql` |
 | C21 | Incident Repository | repository | `INCIDENTS`, `INCIDENT_RECIPIENTS`, `INCIDENT_ALERTS` | `IIncidentRepo` | `ISql` |
 | C22 | ML Repository | repository | `EVALUATION_METRICS_RECORDS`, `TRAINING_JOBS` | `IMlRepo` | `ISql` |
 | C23 | Audit Log Repository | repository | `ACCESS_AUDIT_LOG` | `IAuditLog` | `ISql` |
 | C24 | Relational Database | database | Stores lab-1 entities | `ISql` | — |
+| C25 | Stream Recovery Worker | worker | On `stream.degraded`, restarts the video source; on success clears `degraded` and resumes the runner. This is the lab-3 Recovery Worker path that bypasses the Stream Service. | — | `IEventBus`, `IVideoSource`, `IStreamRepo`, `IRunnerControl` |
 
 ## Interfaces
 
@@ -105,9 +106,9 @@ Lab-2 proposed these, this work takes them:
 |---|---|---|
 | C01–C03 UI, API Gateway | NFR-02, 03, 05, 06 | lab-3/lab-4 interface and gateway |
 | C04 Auth Service | NFR-03 | lab-3 UC-04.1 |
-| C05–C06 Stream Service, Health Monitor | REQ-02 | lab-3 UC-01.2 |
+| C05–C06, C25 Stream Service, Health Monitor, Recovery Worker | REQ-02 | lab-3 UC-01.2 |
 | C07–C08 Incident Service, Report Renderer | REQ-03, 07, 08, 09, NFR-01 | lab-3 UC-02.x |
-| C09 Notification Service | — | lab-1 |
+| C09 Notification Service | REQ-02 (degraded alert) | lab-1, lab-3 UC-01.2 |
 | C10 Metrics Service | REQ-04 | lab-3 UC-03.1 |
 | C11, C15, C16 Fine-tuning, Training, Registry | REQ-05 | lab-3 UC-03.2, lab-4 |
 | C12–C14, C17 Detection runtime, Message Queue | REQ-02, NFR-04 | lab-3 UC-01.1 |

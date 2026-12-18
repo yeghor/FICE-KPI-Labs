@@ -64,6 +64,8 @@ flowchart LR
 
             C16["worker<br/>C16 Model Registry"]
             iModelArtifacts((IModelArtifacts))
+
+            C25["worker<br/>C25 Stream Recovery Worker"]
         end
 
         subgraph MSG["Messaging"]
@@ -219,6 +221,12 @@ flowchart LR
     C15 -.-> iMlRepo
     C15 -.-> iModelArtifacts
 
+    %% C25 Stream Recovery Worker (subscribes to stream.degraded)
+    C25 -.-> iEventBus
+    C25 -.-> iVideoSource
+    C25 -.-> iStreamRepo
+    C25 -.-> iRunnerControl
+
     %% C19–C23 Repositories
     C19 -.-> iSql
     C20 -.-> iSql
@@ -230,14 +238,11 @@ flowchart LR
     K8S -.-> iHealthProbe
     K8S -.-> iTrainingRun
 
-    %% ArgoCD has no runtime interface; it deploys through Kubernetes
-    ARGO -. "deploys via" .-> K8S
-
     class A1,A2,A3 actor
     class C01,C02 ui
     class C03 api
     class C04,C05,C06,C07,C08,C09,C10,C11 service
-    class C12,C13,C14,C15,C16 worker
+    class C12,C13,C14,C15,C16,C25 worker
     class C17,C18 messaging
     class C19,C20,C21,C22,C23 repo
     class C24 db
